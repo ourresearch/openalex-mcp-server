@@ -1,9 +1,9 @@
 {
   "oql": {
     "url": "https://help.openalex.org/access/oql/",
-    "sha": "f88c89ad08453690",
-    "fetched_at": "2026-11-24",
-    "bytes": 37877
+    "sha": "63b36ebfe5183208",
+    "fetched_at": "2026-11-29",
+    "bytes": 38183
   },
   "oql_spec": {
     "url": "https://help.openalex.org/access/oql-spec/",
