@@ -10,9 +10,13 @@ describe("parent and child works in a work record", () => {
     parent_works: [{ id: "https://openalex.org/W3109397498", display_name: "A handbook", relationship: "volume" }],
     child_works_count: 0,
   };
-  it("lists parents with short ids, titles and relationships", () => {
-    expect(shapeWork(chapter).parent_works).toEqual([{ id: "W3109397498", title: "A handbook", relationship: "volume" }]);
-    expect(shapeWork(chapter, { full: true }).parent_works).toEqual([{ id: "W3109397498", title: "A handbook", relationship: "volume" }]);
+  it("lists parents with short ids, titles and link types", () => {
+    const subwork = { ...chapter, parent_works: [{ id: "https://openalex.org/W3109397498", display_name: "A handbook", link_type: "subwork" }] };
+    expect(shapeWork(subwork).parent_works).toEqual([{ id: "W3109397498", title: "A handbook", link_type: "subwork" }]);
+    expect(shapeWork(subwork, { full: true }).parent_works).toEqual([{ id: "W3109397498", title: "A handbook", link_type: "subwork" }]);
+  });
+  it("reads a record from before 7 Dec 2026, whose key was relationship (oxjob #2724)", () => {
+    expect(shapeWork(chapter).parent_works).toEqual([{ id: "W3109397498", title: "A handbook", link_type: "volume" }]);
   });
   it("leaves both out when the work has no parent and no child", () => {
     const plain = shapeWork({ id: "https://openalex.org/W2", display_name: "A paper", parent_works: [], child_works_count: 0 });
