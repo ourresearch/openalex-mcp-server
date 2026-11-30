@@ -351,7 +351,10 @@ export function createServer(ctx: ServerContext): McpServer {
           body.oql = q;
           const hasSearch = oqlHasSearch(q);
           const sortKey = args.sort ?? (hasSearch ? "relevance" : "cited_by_count");
-          const sampled = previewRandom;
+          // A sample comes back in random order, so it takes no sort: the API refuses one beside it (oxjob #2444).
+          const sampled = previewRandom || oqlHasSample(q);
+          const sampleSortNote = sampled && !previewRandom && (args.sort !== undefined || stated)
+            ? "A sample comes back in random order, so the sort was dropped. Drop the sample to sort every match." : undefined;
           if (!sampled) body.sort = stated ?? (sortKey === "relevance" ? (hasSearch ? "relevance_score:desc" : "cited_by_count:desc") : `${sortKey}:desc`);
           if (body.sort === "relevance_score:desc" && args.rerank !== false && !oqlHasGroupBy(q)) body.rerank = true;
           body.per_page = preview ? previewLimit : Math.min(args.limit ?? 15, 50);
@@ -384,8 +387,8 @@ export function createServer(ctx: ServerContext): McpServer {
           const reranked = (data.meta as any)?.reranked === true;
           return ok(compact({
             preview: preview || null,
-            sample_basis: preview ? (previewRandom ? `random ${results.length} of all matches` : `top ${results.length} by ${sortNote ? "cited_by_count" : stated ?? sortKey}${reranked ? " (reranked)" : ""}`) : null,
-            sort_note: [sortNote, oqlSortNote].filter(Boolean).join(" ") || undefined,
+            sample_basis: preview ? (previewRandom ? `random ${results.length} of all matches` : sampled ? `${results.length} of the query's random sample` : `top ${results.length} by ${sortNote ? "cited_by_count" : stated ?? sortKey}${reranked ? " (reranked)" : ""}`) : null,
+            sort_note: [sortNote, oqlSortNote, sampleSortNote].filter(Boolean).join(" ") || undefined,
             reranked: body.rerank ? reranked : undefined,
             rerank_note: reranked && (args.page ?? 1) === 1 ? RERANK_NOTE : undefined,
             pulled_works: pulled.note,

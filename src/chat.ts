@@ -121,7 +121,7 @@ export const TOOLS: Anthropic.Tool[] = [
       type: "object",
       properties: {
         oql: { type: "string" }, note: { type: "string" },
-        sort: { type: "string", description: "an API sort (cited_by_count:desc, mean_fwci:desc); empty when the query states its order or needs none" },
+        sort: { type: "string", description: "an API sort (cited_by_count:desc, mean_fwci:desc); empty when the query states its order or needs none, and with a sample, which comes back in random order" },
         left_out: { type: "string", description: "the second (and later) questions you left out, in a few words; omit when there's one question" },
         out_of_reach: { type: "string", description: "what OpenAlex or one query can't answer, in a few words; omit when the query answers it all" },
         howto: { type: "string", description: "one line on how to do it themselves on OpenAlex, only when they asked how" },

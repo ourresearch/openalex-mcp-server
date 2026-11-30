@@ -132,6 +132,21 @@ describe("works tools leave pulled works to the API", () => {
     await call("search_works", { author_ids: ["A9"], for_author: "A9" });
     expect(worksCalls(get)[0].include_pulled).toBe("true");
   });
+  it("search_works sends no sort beside an OQL sample, which comes back in random order (oxjob #2444)", async () => {
+    const { call, post } = await connect();
+    const oql = "get works where year is 2020; then, sample 50 of those works";
+    let r = await call("search_works", { oql });
+    expect(post.mock.calls[0]![0].oql).toBe(oql);
+    expect(post.mock.calls[0]![0].sort).toBeUndefined();
+    expect(post.mock.calls[0]![0].rerank).toBeUndefined();
+    expect(r.sort_note).toBeUndefined();
+    r = await call("search_works", { oql, sort: "cited_by_count", preview: true });
+    expect(post.mock.calls[1]![0].sort).toBeUndefined();
+    expect(r.sort_note).toMatch(/random order, so the sort was dropped/);
+    expect(r.sample_basis).toMatch(/of the query's random sample$/);
+    await call("search_works", { oql: "get works where year is 2020" });
+    expect(post.mock.calls[2]![0].sort).toBe("cited_by_count:desc");
+  });
   it("search_works with oql sends the query as written, include_pulled in the URL when asked", async () => {
     const { call, post } = await connect();
     const r = await call("search_works", { oql: "works where title has (kelp)" });
