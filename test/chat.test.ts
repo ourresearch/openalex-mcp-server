@@ -71,6 +71,11 @@ describe("runOql", () => {
     expect(p.top_groups?.[0]).not.toHaveProperty("key");
     expect(oa.calls.at(-1)).toContain("count:desc");
   });
+  it("sends no sort beside a sample, which comes back in random order (oxjob #2444)", async () => {
+    const oa = fakeOpenAlex();
+    await runOql(oa, "get works where year >= 2020; then, sample 50 of those works", "cited_by_count:desc");
+    expect(oa.calls.at(-1)).toBe("POST get works where published since 2020; then, sample 50 of those works ");
+  });
   it("reads a no-split calculation from summary.all", async () => {
     const p = await runOql(fakeOpenAlex(), "get works where institution is (I146416000); then, summarize using count");
     expect(p.summary_all?.count).toBe(48213);

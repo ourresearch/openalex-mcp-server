@@ -132,6 +132,24 @@ export function oqlHasSample(oql: string): boolean {
   return /\bsample\s+\(?\s*\d+/i.test(oql);
 }
 
+/**
+ * Does the query sample its own rows, so they come back in random order and take no sort (the API refuses one
+ * beside a sample, oxjob #2444)? A sample inside quoted text or inside a set in parentheses (`in (get works ...;
+ * then, sample 10 of those works)`) doesn't count: the outer rows keep their order.
+ */
+export function oqlSamplesItsRows(oql: string): boolean {
+  const text = oql.replace(/"[^"]*"/g, '""');
+  let out = "";
+  const sets: boolean[] = [];   // one entry per open parenthesis: is it a set (`(get ...`)?
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "(") sets.push(sets.some(Boolean) || /^\(\s*get\b/i.test(text.slice(i, i + 12)));
+    if (!sets.some(Boolean)) out += c;
+    if (c === ")") sets.pop();
+  }
+  return oqlHasSample(out);
+}
+
 /** Add a random sample of n: `sample n` on a classic query, a `then sample (n) of those works` step on a pipeline. */
 export function oqlAddSample(oql: string, n: number): string {
   return oqlIsPipeline(oql) ? `${oql}; then sample (${n}) of those works` : `${oql} sample ${n}`;

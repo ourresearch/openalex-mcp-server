@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeOql, oqlHasSearch, oqlHasGroupBy, oqlHasSample, oneLine, reproduceUrl, queryEcho } from "../src/oql";
+import { normalizeOql, oqlHasSearch, oqlHasGroupBy, oqlHasSample, oqlSamplesItsRows, oneLine, reproduceUrl, queryEcho } from "../src/oql";
 
 describe("oql helpers", () => {
   it("prefixes bare where-clauses", () => {
@@ -238,5 +238,19 @@ describe("queryEcho", () => {
     expect(queryEcho({ meta: { x_query: { oql: "works where year is (2020)" } } }).oql).toBe("works where year is (2020)");
     expect(queryEcho({ meta: { x_query: { oql: "x", x_new_oql: null } } }).oql).toBe("x");
     expect(queryEcho({ meta: {} })).toEqual({});
+  });
+});
+
+describe("oqlSamplesItsRows: a sample of the query's own rows (oxjob #2444)", () => {
+  it("sees a sample step or a classic sample", () => {
+    expect(oqlSamplesItsRows("get works where year is 2020; then, sample 50 of those works")).toBe(true);
+    expect(oqlSamplesItsRows("get works where year is (2020); then sample (50) of those works with seed 1")).toBe(true);
+    expect(oqlSamplesItsRows("works where year is (2020) sample 50")).toBe(true);
+    expect(oqlSamplesItsRows("get works where it cites works in (get works where published in (2020)); then, sample 10 of those works")).toBe(true);
+  });
+  it("ignores quoted text and a sample inside a set in parentheses", () => {
+    expect(oqlSamplesItsRows('get works where title has ("sample 5")')).toBe(false);
+    expect(oqlSamplesItsRows("get works where it cites works in (get works where year is 2020; then, sample 10 of those works)")).toBe(false);
+    expect(oqlSamplesItsRows("get works where title-abstract has (sample size)")).toBe(false);
   });
 });

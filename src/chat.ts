@@ -14,7 +14,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { rowsOf } from "./frontDoor";
 import { OpenAlexError } from "./openalex";
-import { oqlIsBareList } from "./oql";
+import { oqlIsBareList, oqlSamplesItsRows } from "./oql";
 import { newWords, typedVocabulary } from "./searchWords";
 import CHAT_GUIDE from "./chat_guide.md";
 
@@ -219,7 +219,8 @@ export async function runOql(oa: OpenAlexLike, oql: string, sort?: string | null
   const canonical: string = check.x_new_oql || pipeline;
   let r: any;
   try {
-    r = await oa.post({ oql: canonical, per_page: 5, ...(sort ? { sort } : {}) });
+    // a sample comes back in random order and the API refuses a sort beside one (oxjob #2444)
+    r = await oa.post({ oql: canonical, per_page: 5, ...(sort && !oqlSamplesItsRows(canonical) ? { sort } : {}) });
   } catch (err: any) {
     const body = err instanceof OpenAlexError ? err.body : undefined;
     const said = body?.message ? { error: body.error, message: body.message, fix: body.fix } : null;   // e.g. too_many_groups

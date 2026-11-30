@@ -15,7 +15,7 @@ import { extractDoi } from "./text";
 import { matchFreeText } from "./references";
 import type { SameWorkJudge } from "./sameWork";
 import { pool } from "./pool";
-import { oqlHasSearch, oqlHasGroupBy, oqlHasSample, OQL_GROUP_DIMS, oqlIsPipeline, oqlHasCalculate, oqlAddSample, oqlAddGroupBy, prepareAnyOql, queryEcho } from "./oql";
+import { oqlHasSearch, oqlHasGroupBy, oqlHasSample, oqlSamplesItsRows, OQL_GROUP_DIMS, oqlIsPipeline, oqlHasCalculate, oqlAddSample, oqlAddGroupBy, prepareAnyOql, queryEcho } from "./oql";
 import { registerCalculateTools, PIPELINE_GUIDE } from "./calculateTools";
 import { shapeCalculation, calculationResult } from "./calculate";
 import OQL_DOC from "./docs/oql.md";
@@ -352,7 +352,7 @@ export function createServer(ctx: ServerContext): McpServer {
           const hasSearch = oqlHasSearch(q);
           const sortKey = args.sort ?? (hasSearch ? "relevance" : "cited_by_count");
           // A sample comes back in random order, so it takes no sort: the API refuses one beside it (oxjob #2444).
-          const sampled = previewRandom || oqlHasSample(q);
+          const sampled = previewRandom || oqlSamplesItsRows(q);
           const sampleSortNote = sampled && !previewRandom && (args.sort !== undefined || stated)
             ? "A sample comes back in random order, so the sort was dropped. Drop the sample to sort every match." : undefined;
           if (!sampled) body.sort = stated ?? (sortKey === "relevance" ? (hasSearch ? "relevance_score:desc" : "cited_by_count:desc") : `${sortKey}:desc`);
@@ -388,7 +388,7 @@ export function createServer(ctx: ServerContext): McpServer {
           return ok(compact({
             preview: preview || null,
             sample_basis: preview ? (previewRandom ? `random ${results.length} of all matches` : sampled ? `${results.length} of the query's random sample` : `top ${results.length} by ${sortNote ? "cited_by_count" : stated ?? sortKey}${reranked ? " (reranked)" : ""}`) : null,
-            sort_note: [sortNote, oqlSortNote, sampleSortNote].filter(Boolean).join(" ") || undefined,
+            sort_note: sampleSortNote ?? ([sortNote, oqlSortNote].filter(Boolean).join(" ") || undefined),
             reranked: body.rerank ? reranked : undefined,
             rerank_note: reranked && (args.page ?? 1) === 1 ? RERANK_NOTE : undefined,
             pulled_works: pulled.note,
