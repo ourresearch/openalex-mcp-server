@@ -380,6 +380,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     if (id) {
       const hit = await lookupId<P>(oa, id);
       if (hit) return hit;
+      if (id.fromLink) return { path: "model", tried: ["id"] };   // a link is no title, name or keywords
       tried.push("id");
     }
   }
@@ -491,7 +492,7 @@ async function lookupId<P>(oa: Lookup, id: ParsedId): Promise<FrontDoor<P> | nul
   }
   if (!oql) return null;
   const p = await runQuick(oa, oql);
-  if (!p.ok) return null;
+  if (!p.ok || (id.fromLink && !p.count)) return null;   // a link whose DOI we misread: the model reads the link
   const note = p.count ? `${ID_NOTE[id.kind]} ${id.scheme}.` : `Nothing in OpenAlex has this ${id.scheme}.`;
   return { path: "id", oql: p.canonical ?? oql, preview: p, note };
 }

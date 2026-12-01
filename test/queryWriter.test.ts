@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseRequest, callerKey, creditsFor, handle, confidence, shapeOf, accountOf, asksAboutOwnWorks, claimedAuthor, PRICE_MULTIPLIER, MAX_QUERY_CHARS, USER_ID_HEADER, ORG_ID_HEADER } from "../src/queryText";
+import { parseRequest, callerKey, creditsFor, handle, confidence, shapeOf, accountOf, asksAboutOwnWorks, claimedAuthor, REFUSED_HERE_NOTE, PRICE_MULTIPLIER, MAX_QUERY_CHARS, USER_ID_HEADER, ORG_ID_HEADER } from "../src/queryText";
 import { costUsd } from "../src/chat";
 
 /** A request message's text, whether sent as a string or as blocks (the newest carries a cache mark). */
@@ -159,7 +159,7 @@ describe("handle", () => {
     expect(lines).toHaveLength(3);
     for (const l of lines) expect(l).not.toMatch(/k123|secret|Bearer|Kansas|I146416000/i);
     const [ok, none, bad] = lines.map((l) => JSON.parse(l));
-    expect(ok).toMatchObject({ event: "query_text", v: 3, status: 200, error: null, me: null, route: "query", follow_up: true, history: 1, words: 7, tries: 1,
+    expect(ok).toMatchObject({ event: "query_text", v: 4, colo: null, status: 200, error: null, me: null, route: "query", follow_up: true, history: 1, words: 7, tries: 1,
       count: 5559, confidence: 0.874, shape: "list", user_id: "user-abc", org_id: null,
       text: "open access articles about coffee and health", current_query: "get works about coffee", oql: SUBMIT.input.oql });
     expect(ok.credits).toBeGreaterThan(0);
@@ -171,6 +171,23 @@ describe("handle", () => {
     const r = new Request(BASE + "/query/text/kelp", { headers: { [USER_ID_HEADER]: "  user-abc ", [ORG_ID_HEADER]: "x".repeat(500) } });
     expect(accountOf(r)).toEqual({ userId: "user-abc", orgId: "x".repeat(100) });
     expect(accountOf(get("/query/text/kelp"))).toEqual({ userId: null, orgId: null });
+  });
+
+  it("answers a model refused for the caller's region with a free reply, not an error; another 403 stays a 502", async () => {
+    // the SDK's message for Anthropic's region refusal (#1494: 27 Nov 2026), and for a key without access
+    const refusal = (body: any) => ({ messages: { async create() { throw Object.assign(new Error(`403 ${JSON.stringify(body)}`), { status: 403, error: body }); } } });
+    const region = refusal({ error: { type: "forbidden", message: "Request not allowed" } });
+    const lines: string[] = [];
+    const asked = post({ text: "papers on coffee and sleep in older adults" });
+    Object.defineProperty(asked, "cf", { value: { colo: "HKG" } });
+    const res = await handle(asked, { OPENALEX_API_BASE: BASE }, { anthropic: region, openalex: fakeOpenAlex(), guide: "G", route: DATA }, (l) => lines.push(l));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Credits-Cost")).toBe("0");
+    expect(await res.json()).toMatchObject({ route: "unavailable", oql: null, note: REFUSED_HERE_NOTE });
+    expect(JSON.parse(lines[0])).toMatchObject({ v: 4, status: 200, route: "unavailable", colo: "HKG", credits: 0 });
+    expect(JSON.parse(lines[0]).error).toMatch(/^The model call failed: 403 .*forbidden/);
+    const denied = refusal({ type: "error", error: { type: "permission_error", message: "Your key does not have access to this model." } });
+    expect((await handle(post({ text: "papers on coffee and sleep in older adults" }), { OPENALEX_API_BASE: BASE }, { anthropic: denied, openalex: fakeOpenAlex(), guide: "G", route: DATA })).status).toBe(502);
   });
 
   it("logs a thrown request as a 500 and logs nothing without a logger", async () => {
@@ -374,7 +391,7 @@ describe("my works (#1494)", () => {
     expect(res.status).toBe(200);
     expect(textOf(mine.requests[0].messages[0].content)).toContain("[Ann Lee](A5000000001)");
     expect(mine.requests[0].system[0].text).not.toContain("A5000000001");   // the cached system prompt stays the same for all
-    expect(JSON.parse(lines[0])).toMatchObject({ v: 3, me: "profile" });
+    expect(JSON.parse(lines[0])).toMatchObject({ v: 4, me: "profile" });
 
     const other = fakeAnthropic([[SUBMIT]]);
     seenUrls.length = 0;

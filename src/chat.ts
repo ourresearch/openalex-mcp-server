@@ -166,7 +166,7 @@ export type ChatEvent =
   | { type: "answer"; oql: string; sort: string | null; note: string; preview: Preview; new_words: string[];
       left_out: string | null; out_of_reach: string | null; howto: string | null }
   | { type: "done"; messages: Anthropic.MessageParam[]; cost_usd: number; usage: Usage; turns: number; word_retries: number }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; status?: number; errorType?: string }
   /** no query: the model asks the person something back (whose works?), in one short sentence */
   | { type: "ask"; question: string };
 
@@ -354,7 +354,8 @@ export async function runChat(
         output_config: { effort },
       }, deps.signal ? { signal: deps.signal } : undefined);
     } catch (e: any) {
-      await emit({ type: "error", message: `The model call failed: ${e?.message ?? e}` });
+      // the API's status and error type ("forbidden": refused for the caller's region; queryText.ts modelRefusedHere)
+      await emit({ type: "error", message: `The model call failed: ${e?.message ?? e}`, status: e?.status, errorType: e?.error?.error?.type });
       break;
     }
     const u: any = res.usage ?? {};
