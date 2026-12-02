@@ -196,6 +196,7 @@ All 15 roles: `/contributor-roles`. [More](https://help.openalex.org/data/contri
 ```bash
 /works?sample=100&seed=42
 ```
+A sample comes back in random order: `sort` with `sample` is a 400.
 
 ### Aggregate by field
 ```bash
