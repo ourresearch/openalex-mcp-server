@@ -21,6 +21,7 @@ import {
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
 import { reportError, withErrorReporting, type SentryEnv } from "./sentry";
+import { cimdClientIdOf, ensureCimdCached, isCimdUrl, openCimdCache } from "./cimdLastGood";
 
 export interface Env extends AuthEnv, SentryEnv {
   ENVIRONMENT: string;
@@ -169,6 +170,8 @@ publicApp.get("/oauth/callback", async (c) => {
     clientName: pending.clientName,
     personalApiKey: identity.personal_api_key ?? (identity.key_kind === "personal" ? identity.api_key : undefined),
   };
+  // completeAuthorization looks the client up again: make sure its metadata document is at hand (#2681).
+  await seedCimd(env, pending.request.clientId);
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
     request: pending.request,
     userId: identity.user_id,
@@ -317,10 +320,26 @@ function providerFor(env: Env): OAuthProvider<Env> {
   return p;
 }
 
+/**
+ * A CIMD client's metadata document, from this location's cache, the client's site, or our last good copy of it, so a
+ * site that fails our fetch (claude.ai's oversized answers, chatgpt.com's 403s) no longer fails sign-in or token
+ * refresh (#2681). Never throws: on any trouble the library fetches the site itself, as before.
+ */
+async function seedCimd(env: Env, clientId: unknown): Promise<void> {
+  if (!isCimdUrl(clientId)) return;
+  try {
+    await ensureCimdCached(clientId, { kv: env.OAUTH_KV, cache: await openCimdCache() });
+  } catch (e: any) {
+    console.warn("cimd seed failed", e?.message ?? String(e));
+  }
+}
+
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return withErrorReporting({ env, waitUntil: (p) => ctx.waitUntil(p), request }, "fetch",
-      () => providerFor(env).fetch(request, env, ctx));
+    return withErrorReporting({ env, waitUntil: (p) => ctx.waitUntil(p), request }, "fetch", async () => {
+      await seedCimd(env, await cimdClientIdOf(request).catch(() => undefined));
+      return providerFor(env).fetch(request, env, ctx);
+    });
   },
   /** Nightly KV sweep for expired grants/tokens (cron trigger in wrangler.jsonc). */
   scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
