@@ -21,6 +21,13 @@ describe("booleanSearch", () => {
     expect(oql('"watchful waiting"|surveillance~')).toBe('get works where title-abstract-keywords has ("watchful waiting" OR surveillance)');
     expect(booleanSearch('"Sjögren\'s syndrome" OR sjogren')?.oql).toBe('get works where title-abstract-keywords has ("Sjögren\'s syndrome" OR sjogren)');
   });
+  it("leaves a reference to one paper to the model, though it holds & or AND (#1494 known items)", () => {
+    for (const s of ["Chau 2023 (ACS Applied Materials & Interfaces)", "Xin et al., 2025, Journal of Geomechanics & Mining",
+      "SAGE MATRIX CALCULATOR AND FULL SAGE CONTENTS FOR LINEAR ALGEBRA", "Kelp forests and sea otters\nAuthor: Jane Smith"]) {
+      expect(booleanSearch(s), s).toBeNull();
+    }
+    expect(oql('"KELP FOREST" AND DECLINE')).toBe('get works where title-abstract-keywords has ("KELP FOREST" AND DECLINE)');
+  });
   it("reads PubMed, Scopus and Web of Science field tags", () => {
     expect(oql("kelp[ti] AND forest[ti]")).toBe("get works where title has (kelp AND forest)");
     expect(oql('"kelp forest"[tiab] AND decline[tiab]')).toBe('get works where title-abstract-keywords has ("kelp forest" AND decline)');

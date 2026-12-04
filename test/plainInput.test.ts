@@ -18,6 +18,28 @@ describe("parseId", () => {
     expect(parseId("https://ror.org/00ghzk478")).toMatchObject({ kind: "institution", resolve: "/institutions/ror:00ghzk478" });
     expect(parseId("0028-0836")).toMatchObject({ kind: "source", resolve: "/sources/issn:0028-0836" });
   });
+  it("reads the paper a link names: a DOI in a publisher's address, a nature.com article, a PubMed or PMC page", () => {
+    const doi = (s: string) => parseId(s)?.oql?.replace("get works where DOI is ", "");
+    expect(parseId("https://link.springer.com/article/10.1007/s44491-026-00043-4")).toMatchObject({ kind: "work", scheme: "DOI", fromLink: true });
+    expect(doi("https://link.springer.com/article/10.1007/s44491-026-00043-4")).toBe("10.1007/s44491-026-00043-4");
+    expect(doi("https://link.springer.com/content/pdf/10.1007/s44491-026-00043-4.pdf")).toBe("10.1007/s44491-026-00043-4");
+    expect(doi("https://onlinelibrary.wiley.com/doi/full/10.1002/anie.202012345")).toBe("10.1002/anie.202012345");
+    expect(doi("https://www.tandfonline.com/doi/abs/10.1080/09540121.2020.1234567?scroll=top&needAccess=true")).toBe("10.1080/09540121.2020.1234567");
+    expect(doi("https://www.frontiersin.org/articles/10.3389/fpsyg.2020.01234/full")).toBe("10.3389/fpsyg.2020.01234");
+    expect(doi("https://journals.sagepub.com/doi/epdf/10.1177/0956797620912345")).toBe("10.1177/0956797620912345");
+    expect(doi("https://onlinelibrary.wiley.com/doi/10.1002%2Fanie.202012345")).toBe("10.1002/anie.202012345");
+    expect(doi("https://example.org/resolve?doi=10.5555/abc.123&lang=en")).toBe("10.5555/abc.123");
+    expect(doi("https://www.nature.com/articles/s41586-020-2649-2")).toBe("10.1038/s41586-020-2649-2");
+    expect(doi("https://www.nature.com/articles/s41586-020-2649-2.pdf")).toBe("10.1038/s41586-020-2649-2");
+    expect(parseId("https://pubmed.ncbi.nlm.nih.gov/29456894/")).toMatchObject({ scheme: "PMID", oql: "get works where PMID is 29456894" });
+    expect(parseId("https://pmc.ncbi.nlm.nih.gov/articles/PMC5815332/")).toMatchObject({ scheme: "PMCID", oql: "get works where PMCID is 5815332" });
+    expect(parseId("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5815332")?.oql).toBe("get works where PMCID is 5815332");
+    // no id in the address: the model reads it
+    for (const s of ["https://rdcu.be/Y4beXV4uCH4a", "www.asco.org/molecular-testing-and-biomarkers-guidelines",
+      "https://www.thelancet.com/pdfs/journals/lancet/PIIS0140-6736(03)15268-3.pdf", "https://arxiv.org/abs/1001.2345x", "https://www.nature.com/nature/volumes/1"]) {
+      expect(parseId(s), s).toBeNull();
+    }
+  });
   it("leaves alone anything that isn't only an id", () => {
     for (const s of ["kelp", "P2020", "T123", "2020", "iec 62321", "papers citing 10.1038/nature12373", "12345678", "A1"]) expect(parseId(s)).toBeNull();
   });
@@ -116,6 +138,16 @@ describe("frontDoor's plain-input routes", () => {
     const posts: string[] = [];
     expect(await frontDoor("10.1038/nature12373", noRun, { oa: fakeApi({}, 0, posts) })).toMatchObject({ path: "id", note: "The work with this DOI." });
     expect(await frontDoor("0000-0001-6187-6610", noRun, { oa: fakeApi({}, 0, posts) })).toMatchObject({ path: "id", oql: "get (A5023888391)'s works" });
+    expect(await frontDoor("https://link.springer.com/article/10.1007/s44491-026-00043-4", noRun, { oa: fakeApi({}, 0, posts) }))
+      .toMatchObject({ path: "id", note: "The work with this DOI.", oql: "get works where DOI is 10.1007/s44491-026-00043-4" });
+    // a DOI read from a link that finds nothing: straight to the model, no name or keyword searches on a URL
+    const calls: string[] = [];
+    const empty: Lookup = {
+      async get(path: string) { calls.push(path); return { meta: { count: 0 }, results: [] }; },
+      async post(body: any) { calls.push(body.oql); return { meta: { count: 0, x_query: { x_new_oql: body.oql } }, results: [] }; },
+    };
+    expect(await frontDoor("https://example.org/article/10.5555/abc.full2", noRun, { oa: empty })).toEqual({ path: "model", tried: ["id"] });
+    expect(calls).toEqual(["get works where DOI is 10.5555/abc.full2"]);
     const jhe = { id: "https://openalex.org/S36625193", display_name: "Journal of Healthcare Engineering", works_count: 4094, type: "journal" };
     expect(await frontDoor("Journal of Healthcare Engineering", noRun, { oa: fakeApi({ "/sources": [jhe] }, 1427) }))
       .toMatchObject({ path: "name", oql: "get works in (S36625193)", note: "Works in Journal of Healthcare Engineering, the journal with this name." });

@@ -26,6 +26,29 @@ export interface ParsedId {
   resolve?: string;
   /** The OQL to fall back on when the lookup finds nothing (works carrying the id), if there is one. */
   fallback?: string;
+  /** Read out of a link (a publisher's page): when nothing has it, the model reads the link instead. */
+  fromLink?: boolean;
+}
+
+/**
+ * A link to one paper whose address names it: a publisher's page or PDF with the DOI in its path (Springer, Wiley,
+ * Taylor & Francis, SAGE, Frontiers...), a nature.com article, a PubMed or PMC page. A DOI read from a path loses the
+ * view words publishers add after it (/full, /abstract, /pdf, .pdf), so a DOI that really ends in one is missed.
+ */
+function idInLink(link: string): ParsedId | null {
+  if (!/^https?:\/\//i.test(link)) return null;
+  let s = link;
+  try { s = decodeURIComponent(link); } catch { /* a stray % stays as typed */ }
+  const page = s.split(/[?#]/)[0].replace(/^https?:\/\/(?:www\.)?/i, "");
+  const pmid = page.match(/^(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pubmed)\/(\d{1,9})\/?$/i);
+  if (pmid) return parseId(`PMID ${pmid[1]}`);
+  const pmc = page.match(/^(?:pmc\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pmc)\/articles\/(PMC\d{4,9})\/?$/i);
+  if (pmc) return parseId(pmc[1]);
+  const nature = page.match(/^nature\.com\/articles\/([a-z0-9][\w.-]*\/?)$/i);
+  const doi = (nature ? `10.1038/${nature[1]}` : s.match(/(?:\/|doi=)(10\.\d{4,9}\/[^\s?#&]+)/i)?.[1])
+    ?.replace(/(?:\/(?:full|abstract|pdf|epdf|html|fulltext|meta|references))+\/?$|\.pdf$|\/$/i, "");
+  const id = doi ? parseId(doi) : null;
+  return id && { ...id, fromLink: true };
 }
 
 const OA_PREFIX: Record<string, IdKind> = { W: "work", A: "author", I: "institution", S: "source", F: "funder", P: "publisher", T: "topic" };
@@ -52,6 +75,8 @@ export function parseId(text: string): ParsedId | null {
   // DOI: bare, doi:, or a doi.org URL
   const doi = s.match(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/\S+)$/i);
   if (doi) return isSafeDoi(doi[1]) ? { kind: "work", scheme: "DOI", oql: `get works where DOI is ${doi[1]}` } : null;
+  const linked = idInLink(s);
+  if (linked) return linked;
   // ORCID: bare or an orcid.org URL
   const orcid = s.match(/^(?:orcid:\s*|https?:\/\/(?:www\.)?orcid\.org\/)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])\/?$/i);
   if (orcid) {

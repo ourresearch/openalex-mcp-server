@@ -19,6 +19,8 @@
  *   route "help_desk": a how-to with no subject, answered from help.openalex.org: {answer, link}, oql null (router.ts)
  *   route "query": the agent's query, plus left_out (a second question left out), out_of_reach and howto when they apply
  *   route "ask": no query; `note` asks the person something back ("whose works?"), free
+ *   route "unavailable": no query; the model refused to serve where the request came from (modelRefusedHere), and
+ *     `note` says the free routes still work, free
  * 422: no query found; 400: a bad request; 502: the model failed. The proxy charges none of these (errors are free).
  *
  * The front door (Jason, 2026-10-11): deterministic pass, then the router, then the help desk or the agent. The agent
@@ -251,6 +253,9 @@ interface AgentRun {
   /** no query: what the agent asks the person back */
   ask: string | null;
   error: string | null;
+  /** the failed model call's HTTP status and API error type, when that is what stopped it */
+  errorStatus?: number;
+  errorType?: string;
   turns: number;
   wordRetries: number;
   /** what the agent did on the way (look up a name, try a query), for the page and for debugging slow answers */
@@ -272,7 +277,7 @@ async function runAgent(deps: Parameters<typeof runChat>[0], parsed: QueryTextRe
     if (e.type === "step") run.steps.push({ tool: e.tool, detail: e.detail, ms: Date.now() - started });
     else if (e.type === "answer") run.answer = e;
     else if (e.type === "ask") run.ask = e.question;
-    else if (e.type === "error" && !run.error) run.error = e.message;
+    else if (e.type === "error" && !run.error) ({ message: run.error, status: run.errorStatus, errorType: run.errorType } = e);
     else if (e.type === "done") ({ turns: run.turns, word_retries: run.wordRetries } = e);
   });
   run.costUsd = out.cost_usd;
@@ -295,7 +300,7 @@ export async function handle(req: Request, env: QueryWriterEnv, deps: Deps = {},
     return res;
   } finally {
     try {
-      log?.(JSON.stringify(outcomeLine(res?.status ?? 500, (res && sent.get(res)) ?? {}, asked, Date.now() - started, accountOf(req))));
+      log?.(JSON.stringify(outcomeLine(res?.status ?? 500, (res && sent.get(res)) ?? {}, asked, Date.now() - started, accountOf(req), coloOf(req))));
     } catch { /* the line never breaks a reply */ }
   }
 }
@@ -307,6 +312,26 @@ export async function handle(req: Request, env: QueryWriterEnv, deps: Deps = {},
 export const USER_ID_HEADER = "X-OpenAlex-User-Id";
 export const ORG_ID_HEADER = "X-OpenAlex-Org-Id";
 export interface Account { userId: string | null; orgId: string | null }
+/**
+ * The model refused the call because of where it came from, not what it asked: Anthropic answers 403 "forbidden"
+ * ("Request not allowed") to a call from a region it doesn't serve, and a Worker runs, and calls out, in the Cloudflare
+ * data center nearest the person (#1494: one account, 23 and 27 Nov 2026; replays from the US answered). We don't
+ * route around it (Anthropic's Supported Regions Policy covers the people a product serves): the person gets a reply
+ * saying so, and the free routes (an id, a link, a title, a name, keywords) still answer them. Another 403 (a key
+ * without access, type "permission_error") stays a 502.
+ */
+function modelRefusedHere(run: Pick<AgentRun, "errorStatus" | "errorType">): boolean {
+  return run.errorStatus === 403 && run.errorType === "forbidden";
+}
+export const REFUSED_HERE_NOTE = "Questions in plain words aren't available in your region, so I can't answer this one. "
+  + "A paper's title, DOI or link, a name, or plain search words still work here.";
+
+/** The Cloudflare data center the request ran in (and called the model from), as its airport code; null when unknown. */
+function coloOf(req: Request): string | null {
+  const colo = (req as { cf?: { colo?: unknown } }).cf?.colo;
+  return typeof colo === "string" ? colo : null;
+}
+
 export function accountOf(req: Request): Account {
   const id = (h: string) => req.headers.get(h)?.trim().slice(0, 100) || null;
   return { userId: id(USER_ID_HEADER), orgId: id(ORG_ID_HEADER) };
@@ -335,14 +360,15 @@ export const MAX_LOGGED_QUERY_CHARS = 4000;
  */
 export function outcomeLine(
   status: number, body: Record<string, any>, asked: QueryTextRequest | null, ms: number,
-  account: Account = { userId: null, orgId: null },
+  account: Account = { userId: null, orgId: null }, colo: string | null = null,
 ): Record<string, unknown> {
   const meta = body.meta ?? {};
   const steps: Array<{ tool: string }> = meta.steps ?? [];
   const cut = (q: unknown, max = MAX_LOGGED_QUERY_CHARS) => (typeof q === "string" && q ? q.slice(0, max) : null);
   return {
-    event: "query_text", v: 3, status, route: body.route ?? null, ms,
-    error: cut(body.error, 300), me: meta.me ?? null,
+    // v 4 (1 Dec 2026): colo, and route "unavailable" with the model's refusal in error
+    event: "query_text", v: 4, status, route: body.route ?? null, ms, colo,
+    error: cut(body.error ?? meta.model_error, 300), me: meta.me ?? null,
     user_id: account.userId, org_id: account.orgId,
     text: asked?.text ?? null, current_query: cut(asked?.currentQuery), oql: cut(body.oql), sort: body.sort ?? null,
     follow_up: !!asked?.currentQuery, history: asked?.history.length ?? 0, institution: !!asked?.institution,
@@ -426,11 +452,14 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
     // asked about their own works: the claimed profile was found ("profile"), the account has none ("none")
     me: me === undefined ? undefined : me ? "profile" : "none",
   };
-  if (!answer && ask) {
-    // a question back (whose works?) shows as a reply on the page, and costs the caller nothing, like an error
+  const refused = !answer && !ask && modelRefusedHere(run);
+  if (!answer && (ask || refused)) {
+    // a question back (whose works?), or the model refused for the caller's region: a reply on the page, and free,
+    // like an error
     return reply(200, {
-      text: parsed.text, route: "ask", oql: null, sort: null, note: ask, confidence: null, count: null, preview: null,
-      meta: { ...meta, cost: { credits: 0, usd: 0 } },
+      text: parsed.text, route: ask ? "ask" : "unavailable", oql: null, sort: null, note: ask ?? REFUSED_HERE_NOTE,
+      confidence: null, count: null, preview: null,
+      meta: { ...meta, model_error: refused ? error : undefined, cost: { credits: 0, usd: 0 } },
     }, 0);
   }
   if (!answer) {

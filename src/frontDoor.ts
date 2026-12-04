@@ -162,12 +162,24 @@ function tokenize(s: string, notes: Set<string>): Tok[] | null {
 }
 
 /**
+ * A reference to one paper, never a search string, though it may hold "&" or "AND" (#1494's known-item set): a title
+ * over an "Author:" line, a citation that opens with a surname and a year ("Chau 2023 (ACS Applied Materials &
+ * Interfaces)", "Xin et al., 2025, ..."), or a title in capitals with no quotes or parentheses, whose AND is a word.
+ */
+function isReference(text: string, s: string): boolean {
+  return /^\s*authors?\s*:/im.test(text)
+    || /^\p{Lu}[\p{L}'-]+(?:\s+et al\.?)?,?\s+(?:19|20)\d{2}\b/u.test(s)
+    || (!/\p{Ll}/u.test(s) && !/["()]/.test(s));
+}
+
+/**
  * The person's input as a Boolean search string, or null when it isn't one (plain words with no Boolean syntax, a
  * question or request in prose, an unknown field code, unbalanced parentheses or quotes).
  */
 export function booleanSearch(text: string): BooleanSearch | null {
   const s = cleanSearchText(text);
   if (!s || s.length > 2000 || /\?\s*$/.test(s)) return null;
+  if (isReference(text, s)) return null;
   const flags = new Set<string>();
   let toks = tokenize(s, flags);
   if (!toks || !toks.length) return null;
@@ -380,6 +392,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     if (id) {
       const hit = await lookupId<P>(oa, id);
       if (hit) return hit;
+      if (id.fromLink) return { path: "model", tried: ["id"] };   // a link is no title, name or keywords
       tried.push("id");
     }
   }
@@ -491,7 +504,7 @@ async function lookupId<P>(oa: Lookup, id: ParsedId): Promise<FrontDoor<P> | nul
   }
   if (!oql) return null;
   const p = await runQuick(oa, oql);
-  if (!p.ok) return null;
+  if (!p.ok || (id.fromLink && !p.count)) return null;   // a link whose DOI we misread: the model reads the link
   const note = p.count ? `${ID_NOTE[id.kind]} ${id.scheme}.` : `Nothing in OpenAlex has this ${id.scheme}.`;
   return { path: "id", oql: p.canonical ?? oql, preview: p, note };
 }
