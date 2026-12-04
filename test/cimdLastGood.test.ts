@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
-  CIMD_CACHE_NAME, CIMD_MAX_BYTES, FALLBACK_CACHE_SECONDS, SIGN_IN_MAX_AGE_SECONDS, TOKEN_MAX_AGE_SECONDS,
-  cimdWantOf, ensureCimdCached, isVendorCimdUrl, keepLastGood,
+  CIMD_CACHE_NAME, CIMD_MAX_BYTES, FALLBACK_CACHE_SECONDS, LAST_GOOD_MAX_AGE_SECONDS,
+  cimdClientIdOf, ensureCimdCached, isVendorCimdUrl, keepLastGood,
 } from "../src/cimdLastGood";
 
 // oxjob #2681: a vendor CIMD client's site that fails our fetch (claude.ai answering with a page over the 5120-byte
@@ -57,30 +57,39 @@ describe("ensureCimdCached", () => {
   it("leaves a cached document alone and never fetches", async () => {
     const f = fakes();
     f.cache.set(CLAUDE, { body: CLAUDE_DOC, cc: null });
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(ok(CLAUDE_DOC)))).outcome).toBe("cached");
+    expect((await ensureCimdCached(CLAUDE, f.deps(ok(CLAUDE_DOC)))).outcome).toBe("cached");
     expect(f.counts.fetches).toBe(0);
   });
 
   it("caches a good fetch for the site's max-age and hands it back to keep, writing nothing yet", async () => {
     const f = fakes();
-    const r = await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(ok(CLAUDE_DOC)));
+    const r = await ensureCimdCached(CLAUDE, f.deps(ok(CLAUDE_DOC)));
     expect(r).toEqual({ outcome: "fetched", fresh: CLAUDE_DOC });
     expect(f.cache.get(CLAUDE)).toEqual({ body: CLAUDE_DOC, cc: "public, max-age=300" });
     expect(f.counts.kvPuts).toBe(0);
   });
 
-  it("does not cache what the site marks no-store, and caches 60 s when it sends no directive", async () => {
+  it("caches nothing the library would not, and drops the copy then (no-store, private, no max-age, no header)", async () => {
+    for (const cc of ["no-store", "private, max-age=300", "public", null, "max-age=0"]) {
+      const f = fakes();
+      f.copy(HOUR);
+      const r = await ensureCimdCached(CLAUDE, f.deps(ok(CLAUDE_DOC, cc)));
+      expect(r).toEqual({ outcome: "fetched_uncacheable" });
+      expect(f.cache.size).toBe(0);
+      expect(f.kv.has(KEY)).toBe(false);
+    }
+  });
+
+  it("hands nothing back to keep when the cache refuses the fresh document", async () => {
     const f = fakes();
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(ok(CLAUDE_DOC, "no-store")))).outcome).toBe("fetched_uncacheable");
-    expect(f.cache.size).toBe(0);
-    await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(ok(CLAUDE_DOC, null)));
-    expect(f.cache.get(CLAUDE)?.cc).toBe("public, max-age=60");
+    const r = await ensureCimdCached(CLAUDE, f.deps(ok(CLAUDE_DOC), async () => { throw new Error("cache down"); }));
+    expect(r).toEqual({ outcome: "cache_failed" });
   });
 
   it("serves the last good copy when the site answers with a page over the cap (ZD 28525's error)", async () => {
     const f = fakes();
     f.copy(3 * HOUR);
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(bigPage))).outcome).toBe("last_good");
+    expect((await ensureCimdCached(CLAUDE, f.deps(bigPage))).outcome).toBe("last_good");
     expect(f.cache.get(CLAUDE)).toEqual({ body: CLAUDE_DOC, cc: `public, max-age=${FALLBACK_CACHE_SECONDS}` });
     expect(f.logs[0]).toMatchObject({ event: "cimd_last_good_used", client_id: CLAUDE, problem: "over the size cap or not UTF-8", age_s: 3 * 3600 });
   });
@@ -89,7 +98,7 @@ describe("ensureCimdCached", () => {
     for (const site of [status(403), status(503), async () => { throw new Error("network down"); }, ok(CLAUDE_DOC.replace(CLAUDE, "https://evil.example/x"))]) {
       const f = fakes();
       f.copy(HOUR);
-      expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(site as any))).outcome).toBe("last_good");
+      expect((await ensureCimdCached(CLAUDE, f.deps(site as any))).outcome).toBe("last_good");
       expect(f.cache.get(CLAUDE)?.body).toBe(CLAUDE_DOC);
       expect(f.counts.kvPuts).toBe(0);
     }
@@ -99,40 +108,36 @@ describe("ensureCimdCached", () => {
     for (const n of [404, 410]) {
       const f = fakes();
       f.copy(HOUR);
-      expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(status(n)))).outcome).toBe("withdrawn");
+      expect((await ensureCimdCached(CLAUDE, f.deps(status(n)))).outcome).toBe("withdrawn");
       expect(f.cache.size).toBe(0);
       expect(f.kv.has(KEY)).toBe(false);
     }
   });
 
-  it("uses a copy up to a day old for sign-in and up to 7 days for token calls", async () => {
+  it("never serves a copy over a day old, on any route (the library's cache is shared)", async () => {
     const f = fakes();
-    f.copy(2 * DAY);
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(status(403)))).outcome).toBe("no_copy");
+    f.copy(DAY + 1000);
+    expect((await ensureCimdCached(CLAUDE, f.deps(status(403)))).outcome).toBe("no_copy");
     expect(f.cache.size).toBe(0);
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: TOKEN_MAX_AGE_SECONDS }, f.deps(status(403)))).outcome).toBe("last_good");
-    f.cache.clear();
-    f.copy(TOKEN_MAX_AGE_SECONDS * 1000 + 1000);
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: TOKEN_MAX_AGE_SECONDS }, f.deps(status(403)))).outcome).toBe("no_copy");
     expect(f.logs.at(-1)).toMatchObject({ event: "cimd_origin_failed", last_good: "too old or invalid" });
   });
 
-  it("never serves a copy past its age limit: the fallback's cache time is clamped to what is left", async () => {
+  it("clamps the fallback's cache time to what is left of the day", async () => {
     const f = fakes();
-    f.copy(TOKEN_MAX_AGE_SECONDS * 1000 - 60_000);
-    await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: TOKEN_MAX_AGE_SECONDS }, f.deps(status(403)));
+    f.copy(LAST_GOOD_MAX_AGE_SECONDS * 1000 - 60_000);
+    await ensureCimdCached(CLAUDE, f.deps(status(403)));
     expect(f.cache.get(CLAUDE)?.cc).toBe("public, max-age=60");
   });
 
   it("accepts a copy written by a location whose clock runs a little ahead", async () => {
     const f = fakes();
     f.copy(-2000);
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(status(403)))).outcome).toBe("last_good");
+    expect((await ensureCimdCached(CLAUDE, f.deps(status(403)))).outcome).toBe("last_good");
   });
 
   it("caches nothing when there is no copy, so the library fails as before", async () => {
     const f = fakes();
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(status(403)))).outcome).toBe("no_copy");
+    expect((await ensureCimdCached(CLAUDE, f.deps(status(403)))).outcome).toBe("no_copy");
     expect(f.cache.size).toBe(0);
     expect(f.logs[0]).toMatchObject({ event: "cimd_origin_failed", problem: "HTTP 403", last_good: "none" });
   });
@@ -140,7 +145,7 @@ describe("ensureCimdCached", () => {
   it("says so when the cache refuses the copy, instead of claiming it was used", async () => {
     const f = fakes();
     f.copy(HOUR);
-    const r = await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(status(403), async () => { throw new Error("cache down"); }));
+    const r = await ensureCimdCached(CLAUDE, f.deps(status(403), async () => { throw new Error("cache down"); }));
     expect(r.outcome).toBe("cache_failed");
     expect(f.logs[0]).toMatchObject({ event: "cimd_last_good_cache_failed" });
   });
@@ -148,9 +153,9 @@ describe("ensureCimdCached", () => {
   it("skips everything but the vendors' own documents, and runs without a cache", async () => {
     const f = fakes();
     for (const id of ["abc123", "https://attacker.example/oauth/x", "https://claude.ai/other", "https://claude.ai/oauth/x?n=1", "https://u@claude.ai/oauth/x"]) {
-      expect((await ensureCimdCached({ clientId: id, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, f.deps(ok(CLAUDE_DOC)))).outcome).toBe("skipped");
+      expect((await ensureCimdCached(id, f.deps(ok(CLAUDE_DOC)))).outcome).toBe("skipped");
     }
-    expect((await ensureCimdCached({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }, { ...f.deps(ok(CLAUDE_DOC)), cache: undefined })).outcome).toBe("skipped");
+    expect((await ensureCimdCached(CLAUDE, { ...f.deps(ok(CLAUDE_DOC)), cache: undefined })).outcome).toBe("skipped");
     expect(f.counts.fetches).toBe(0);
   });
 });
@@ -160,7 +165,7 @@ describe("keepLastGood", () => {
     const f = fakes();
     await keepLastGood(f.kvApi, CLAUDE, CLAUDE_DOC, f.now);
     expect(JSON.parse(f.kv.get(KEY)!)).toEqual({ body: CLAUDE_DOC, fetchedAt: f.now });
-    expect(f.ttls.get(KEY)).toBe(TOKEN_MAX_AGE_SECONDS);
+    expect(f.ttls.get(KEY)).toBe(LAST_GOOD_MAX_AGE_SECONDS);
     await keepLastGood(f.kvApi, CLAUDE, CLAUDE_DOC, f.now + 10 * 60_000);
     expect(f.counts.kvPuts).toBe(1);
     await keepLastGood(f.kvApi, CLAUDE, CLAUDE_DOC, f.now + 2 * HOUR);
@@ -177,30 +182,30 @@ describe("keepLastGood", () => {
   });
 });
 
-describe("cimdWantOf", () => {
+describe("cimdClientIdOf", () => {
   const form = (body: string | ReadableStream, headers: Record<string, string> = {}) => new Request("https://mcp.example.test/oauth/token", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body, duplex: "half",
   } as RequestInit);
 
-  it("reads /authorize's query (sign-in age) and /oauth/token's form body (token age) without consuming it", async () => {
+  it("reads /authorize's query and /oauth/token's form body without consuming it", async () => {
     const authz = new Request("https://mcp.example.test/authorize?response_type=code&client_id=" + encodeURIComponent(CLAUDE));
-    expect(await cimdWantOf(authz)).toEqual({ clientId: CLAUDE, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS });
+    expect(await cimdClientIdOf(authz)).toBe(CLAUDE);
     const token = form("grant_type=refresh_token&refresh_token=r&client_id=" + encodeURIComponent(CLAUDE));
-    expect(await cimdWantOf(token)).toEqual({ clientId: CLAUDE, maxAgeSeconds: TOKEN_MAX_AGE_SECONDS });
+    expect(await cimdClientIdOf(token)).toBe(CLAUDE);
     expect(await token.text()).toContain("grant_type=refresh_token");
   });
 
   it("stops reading a token body past 16 KB, declared or streamed", async () => {
     const long = "client_id=" + encodeURIComponent(CLAUDE) + "&pad=" + "x".repeat(20_000);
-    expect(await cimdWantOf(form(long))).toBeUndefined();
+    expect(await cimdClientIdOf(form(long))).toBeUndefined();
     const streamed = new ReadableStream({ start(c) { for (let i = 0; i < 40; i++) c.enqueue(new TextEncoder().encode("x".repeat(1000))); c.close(); } });
-    expect(await cimdWantOf(form(streamed))).toBeUndefined();
+    expect(await cimdClientIdOf(form(streamed))).toBeUndefined();
   });
 
   it("ignores other paths (synchronously, so /mcp pays nothing) and other client ids", async () => {
-    expect(cimdWantOf(new Request("https://mcp.example.test/mcp?client_id=" + encodeURIComponent(CLAUDE)))).toBeUndefined();
-    expect(await cimdWantOf(new Request("https://mcp.example.test/authorize?client_id=abc123"))).toBeUndefined();
-    expect(await cimdWantOf(new Request("https://mcp.example.test/authorize?client_id=" + encodeURIComponent("https://attacker.example/oauth/x")))).toBeUndefined();
+    expect(cimdClientIdOf(new Request("https://mcp.example.test/mcp?client_id=" + encodeURIComponent(CLAUDE)))).toBeUndefined();
+    expect(await cimdClientIdOf(new Request("https://mcp.example.test/authorize?client_id=abc123"))).toBeUndefined();
+    expect(await cimdClientIdOf(new Request("https://mcp.example.test/authorize?client_id=" + encodeURIComponent("https://attacker.example/oauth/x")))).toBeUndefined();
   });
 
   it("knows the vendor URLs seen in production", () => {

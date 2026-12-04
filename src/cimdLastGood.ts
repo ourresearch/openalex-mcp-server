@@ -12,10 +12,11 @@
  * location's cache holds the document before the library looks. It fetches the site itself, with the library's bounds.
  * After the library has accepted a fetched document (the caller sees the request succeed), `keepLastGood` stores it in
  * KV. When the site fails in a way that looks transient (403, 429, 5xx, a timeout, an oversized or non-JSON page), the
- * last-good copy goes into the cache instead, if it is young enough: a day for a new sign-in, 7 days (the library's own
- * cache cap) for a token call on a grant the user already gave. A 404 or 410 is the vendor withdrawing the document:
- * no fallback, and the copy is deleted. The library still validates whatever it reads from the cache, so a bad copy
- * fails exactly as a bad fetch did. Nothing here throws: any trouble leaves the library to fetch the site as before.
+ * last-good copy goes into the cache instead, if it is at most a day old. One limit for every route, because the
+ * library's cache is shared: a copy a token call put there also serves the next sign-in. A 404 or 410, or a document
+ * the site marks as not to be cached, ends the copy: no fallback, and the copy is deleted. The library still validates
+ * whatever it reads from the cache, so a bad copy fails exactly as a bad fetch did. Nothing here throws: any trouble
+ * leaves the library to fetch the site as before.
  *
  * Seeding the library's private cache is a shortcut: the library (0.10.3) has no fetch hook or stale-if-error option.
  * A test pins the cache name, the cap and the cache-first order; if an upgrade breaks it, replace this with such an
@@ -26,14 +27,12 @@
 export const CIMD_CACHE_NAME = "workers-oauth-provider:cimd:v1";
 /** The library's response cap; a larger document would fail its own read of the cache anyway. */
 export const CIMD_MAX_BYTES = 5 * 1024;
-/** Oldest copy for a new sign-in (/authorize, the consent callback): a withdrawn redirect URI stops working within a day. */
-export const SIGN_IN_MAX_AGE_SECONDS = 24 * 60 * 60;
-/** Oldest copy for /oauth/token, on a grant the user already gave: the library's own cache-lifetime cap. */
-export const TOKEN_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+/** Oldest copy ever served, on any route: a redirect URI the vendor withdrew stops working within a day. */
+export const LAST_GOOD_MAX_AGE_SECONDS = 24 * 60 * 60;
+/** The library's own cap on a cached document's lifetime (the CIMD draft's). */
+const LIBRARY_CACHE_MAX_SECONDS = 7 * 24 * 60 * 60;
 /** How long this location serves a last-good copy before trying the site again. */
 export const FALLBACK_CACHE_SECONDS = 300;
-/** Cache a fetched document this long when the site sends no Cache-Control at all (the library would not cache it). */
-const NO_DIRECTIVE_CACHE_SECONDS = 60;
 /** Rewrite an unchanged copy at most hourly, so its age stays within an hour of the latest accepted fetch. */
 const LAST_GOOD_REFRESH_SECONDS = 60 * 60;
 /** Clocks differ a little between locations; a copy written "in the future" by up to this much is still fresh. */
@@ -76,12 +75,6 @@ interface SeedResult {
   fresh?: string;
 }
 
-export interface CimdWant {
-  clientId: string;
-  /** The oldest last-good copy this request may use. */
-  maxAgeSeconds: number;
-}
-
 interface LastGood {
   body: string;
   fetchedAt: number;
@@ -100,21 +93,22 @@ export function isVendorCimdUrl(clientId: unknown): clientId is string {
 }
 
 /**
- * What to seed for this request: the vendor CIMD client_id it names and how old a copy it may use. Synchronous
- * `undefined` for every other route, so /mcp traffic pays nothing. Never consumes the body.
+ * The vendor CIMD client_id this /authorize or /oauth/token request names. Synchronous `undefined` for every other
+ * route, so /mcp traffic pays nothing. Never consumes the body.
  */
-export function cimdWantOf(request: Request): Promise<CimdWant | undefined> | undefined {
+export function cimdClientIdOf(request: Request): Promise<string | undefined> | undefined {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/authorize" && request.method === "GET") {
     const id = url.searchParams.get("client_id");
-    return isVendorCimdUrl(id) ? Promise.resolve({ clientId: id, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS }) : undefined;
+    return isVendorCimdUrl(id) ? Promise.resolve(id) : undefined;
   }
   if (path === "/oauth/token" && request.method === "POST" &&
-    (request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded")) {
+    (request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded") &&
+    !(Number(request.headers.get("content-length")) > TOKEN_BODY_MAX_BYTES)) {
     return readWithinCap(request.clone().body, request.headers, TOKEN_BODY_MAX_BYTES).then((text) => {
       const id = text === undefined ? null : new URLSearchParams(text).get("client_id");
-      return isVendorCimdUrl(id) ? { clientId: id, maxAgeSeconds: TOKEN_MAX_AGE_SECONDS } : undefined;
+      return isVendorCimdUrl(id) ? id : undefined;
     });
   }
   return undefined;
@@ -134,17 +128,16 @@ function goodDocument(clientId: string, body: string): boolean {
 }
 
 /**
- * The site's Cache-Control, as the library reads it: "forbidden" for no-store, no-cache or private (the library would
- * not cache, so neither do we), the max-age (s-maxage first) capped at 7 days, or undefined when there is no directive.
+ * How long the site lets the document be cached, read exactly as the library reads it (cacheTtlSeconds): the max-age
+ * (s-maxage first) capped at 7 days, or undefined for no-store, no-cache, private, no max-age or no header, when the
+ * library would not cache it either.
  */
-function siteCaching(response: Response): number | "forbidden" | undefined {
+function siteMaxAge(response: Response): number | undefined {
   const cc = response.headers.get("cache-control");
-  if (cc === null) return undefined;
-  if (/(?:^|,)\s*(?:no-cache|no-store|private)\b/i.test(cc)) return "forbidden";
+  if (cc === null || /(?:^|,)\s*(?:no-cache|no-store|private)\b/i.test(cc)) return undefined;
   const m = /(?:^|,)\s*s-maxage\s*=\s*"?(\d+)/i.exec(cc) ?? /(?:^|,)\s*max-age\s*=\s*"?(\d+)/i.exec(cc);
-  if (!m) return undefined;
-  const ttl = Math.min(Number(m[1]), TOKEN_MAX_AGE_SECONDS);
-  return ttl > 0 ? ttl : "forbidden";
+  const ttl = m ? Math.min(Number(m[1]), LIBRARY_CACHE_MAX_SECONDS) : 0;
+  return ttl > 0 ? ttl : undefined;
 }
 
 /**
@@ -201,7 +194,7 @@ async function readCopy(kv: CimdKv, clientId: string): Promise<LastGood | undefi
 }
 
 /** Make sure this location's CIMD cache holds a document for the client before the library looks. */
-export async function ensureCimdCached({ clientId, maxAgeSeconds }: CimdWant, deps: CimdDeps): Promise<SeedResult> {
+export async function ensureCimdCached(clientId: string, deps: CimdDeps): Promise<SeedResult> {
   const { kv, cache } = deps;
   const doFetch = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
@@ -236,10 +229,14 @@ export async function ensureCimdCached({ clientId, maxAgeSeconds }: CimdWant, de
       if (body === undefined) problem = "over the size cap or not UTF-8";
       else if (!goodDocument(clientId, body)) problem = "not a metadata document for this client_id";
       else {
-        const caching = siteCaching(res);
-        if (caching === "forbidden") return { outcome: "fetched_uncacheable" };
-        await putCache(cache, clientId, body, caching ?? NO_DIRECTIVE_CACHE_SECONDS);
-        return { outcome: "fetched", fresh: body };
+        const seconds = siteMaxAge(res);
+        if (seconds === undefined) {
+          // The site says not to reuse this document, so no copy of it may stand in later either.
+          await kv.delete(KV_PREFIX + clientId).catch(() => undefined);
+          return { outcome: "fetched_uncacheable" };
+        }
+        // Kept only if it is the document the library will read: a refused put leaves the library to fetch its own.
+        return (await putCache(cache, clientId, body, seconds)) ? { outcome: "fetched", fresh: body } : { outcome: "cache_failed" };
       }
     }
   } catch (e: any) {
@@ -248,12 +245,12 @@ export async function ensureCimdCached({ clientId, maxAgeSeconds }: CimdWant, de
 
   const copy = await readCopy(kv, clientId);
   const ageSeconds = copy ? Math.round((now() - copy.fetchedAt) / 1000) : undefined;
-  if (!copy || ageSeconds === undefined || ageSeconds < -CLOCK_SKEW_SECONDS || ageSeconds > maxAgeSeconds || !goodDocument(clientId, copy.body)) {
+  if (!copy || ageSeconds === undefined || ageSeconds < -CLOCK_SKEW_SECONDS || ageSeconds > LAST_GOOD_MAX_AGE_SECONDS || !goodDocument(clientId, copy.body)) {
     log({ event: "cimd_origin_failed", client_id: clientId, problem, last_good: copy ? "too old or invalid" : "none", age_s: ageSeconds });
     return { outcome: "no_copy" };
   }
   const age = Math.max(0, ageSeconds);
-  if (!(await putCache(cache, clientId, copy.body, Math.max(1, Math.min(FALLBACK_CACHE_SECONDS, maxAgeSeconds - age))))) {
+  if (!(await putCache(cache, clientId, copy.body, Math.max(1, Math.min(FALLBACK_CACHE_SECONDS, LAST_GOOD_MAX_AGE_SECONDS - age))))) {
     log({ event: "cimd_last_good_cache_failed", client_id: clientId, problem });
     return { outcome: "cache_failed" };
   }
@@ -270,7 +267,7 @@ export async function keepLastGood(kv: CimdKv, clientId: string, body: string, n
   if (!isVendorCimdUrl(clientId) || !goodDocument(clientId, body)) return;
   const old = await readCopy(kv, clientId);
   if (old && old.body === body && nowMs - old.fetchedAt < LAST_GOOD_REFRESH_SECONDS * 1000) return;
-  await kv.put(KV_PREFIX + clientId, JSON.stringify({ body, fetchedAt: nowMs } satisfies LastGood), { expirationTtl: TOKEN_MAX_AGE_SECONDS })
+  await kv.put(KV_PREFIX + clientId, JSON.stringify({ body, fetchedAt: nowMs } satisfies LastGood), { expirationTtl: LAST_GOOD_MAX_AGE_SECONDS })
     .catch(() => undefined); // KV trouble only costs the fallback.
 }
 

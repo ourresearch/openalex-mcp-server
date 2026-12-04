@@ -22,7 +22,7 @@ import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
 import { reportError, withErrorReporting, type SentryEnv } from "./sentry";
 import {
-  type CimdWant, SIGN_IN_MAX_AGE_SECONDS, cimdWantOf, ensureCimdCached, isVendorCimdUrl, keepLastGood, openCimdCache,
+  cimdClientIdOf, ensureCimdCached, isVendorCimdUrl, keepLastGood, openCimdCache,
 } from "./cimdLastGood";
 
 export interface Env extends AuthEnv, SentryEnv {
@@ -173,7 +173,7 @@ publicApp.get("/oauth/callback", async (c) => {
     personalApiKey: identity.personal_api_key ?? (identity.key_kind === "personal" ? identity.api_key : undefined),
   };
   // completeAuthorization looks the client up again: make sure its metadata document is at hand (#2681).
-  const keep = await seedCimd(env, { clientId: pending.request.clientId, maxAgeSeconds: SIGN_IN_MAX_AGE_SECONDS });
+  const keep = await seedCimd(env, pending.request.clientId);
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
     request: pending.request,
     userId: identity.user_id,
@@ -328,11 +328,11 @@ function providerFor(env: Env): OAuthProvider<Env> {
  * Returns, for a document fresh from the site, the step that keeps it as the last good copy: run it only once the
  * library has accepted the document. Never throws.
  */
-async function seedCimd(env: Env, want: CimdWant | undefined): Promise<(() => Promise<void>) | undefined> {
-  if (!want || !isVendorCimdUrl(want.clientId)) return undefined;
+async function seedCimd(env: Env, clientId: string | undefined): Promise<(() => Promise<void>) | undefined> {
+  if (!isVendorCimdUrl(clientId)) return undefined;
   try {
-    const { fresh } = await ensureCimdCached(want, { kv: env.OAUTH_KV, cache: await openCimdCache() });
-    if (fresh !== undefined) return () => keepLastGood(env.OAUTH_KV, want.clientId, fresh, Date.now());
+    const { fresh } = await ensureCimdCached(clientId, { kv: env.OAUTH_KV, cache: await openCimdCache() });
+    if (fresh !== undefined) return () => keepLastGood(env.OAUTH_KV, clientId, fresh, Date.now());
   } catch (e: any) {
     console.warn("cimd seed failed", e?.message ?? String(e));
   }
@@ -342,8 +342,8 @@ async function seedCimd(env: Env, want: CimdWant | undefined): Promise<(() => Pr
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withErrorReporting({ env, waitUntil: (p) => ctx.waitUntil(p), request }, "fetch", async () => {
-      const want = cimdWantOf(request); // undefined, synchronously, for everything but vendor /authorize and /oauth/token
-      const keep = want ? await seedCimd(env, await want.catch(() => undefined)) : undefined;
+      const named = cimdClientIdOf(request); // undefined, synchronously, for everything but vendor /authorize and /oauth/token
+      const keep = named ? await seedCimd(env, await named.catch(() => undefined)) : undefined;
       const response = await providerFor(env).fetch(request, env, ctx);
       // A 2xx or 3xx here means the library resolved the client from the document we cached (/authorize sends the
       // browser on to consent; /oauth/token issued tokens).
