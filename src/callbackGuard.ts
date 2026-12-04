@@ -11,8 +11,9 @@
  * - `Sec-Fetch-Site: same-origin` or `same-site`; a link followed from mail, chat or another site says `none` or
  *   `cross-site`, and a page can't set this header. Same-site means any openalex.org origin, not only the consent
  *   page: skipping the confirm page that way would need a link to a live callback (10 minutes) placed on an
- *   openalex.org page. No redirect URI may point at OpenAlex itself (redirectPolicy.ts), so one sign-in can't chain
- *   into another through our own redirects;
+ *   openalex.org page. No redirect URI may point at OpenAlex itself (redirectPolicy.ts), nor at the origin this
+ *   Worker answers on (checked at the callback, so a staging host is covered too), so one sign-in can't chain into
+ *   another through our own redirects;
  * - or a `Referer` on the consent page's origin (the staging Worker on workers.dev is another site) or on this
  *   Worker's own origin (a browser without Fetch Metadata pressing Continue on our confirm page).
  * Anything else, a missing header included, is unproven: the callback then shows a page that names the destination,
@@ -43,6 +44,11 @@ const cookieName = (requestId: string) => `__Host-oxmcp_c_${requestId.slice(0, 1
  */
 export function confirmCookie(requestId: string, token: string): string {
   return `${cookieName(requestId)}=${requestId}.${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`;
+}
+
+/** Set-Cookie that drops the confirm cookie once its request is used. */
+export function clearConfirmCookie(requestId: string): string {
+  return `${cookieName(requestId)}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
 
 /** Does this Continue press carry the token of the confirm page this browser was shown for this request? */

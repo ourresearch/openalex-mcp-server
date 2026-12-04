@@ -19,7 +19,7 @@ import {
   grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
 import { consentInfo, destinationKind } from "./consentInfo";
-import { cameFromOpenAlexSite, confirmCookie, confirmedHere } from "./callbackGuard";
+import { cameFromOpenAlexSite, clearConfirmCookie, confirmCookie, confirmedHere } from "./callbackGuard";
 import { registerRateLimited, type RegisterLimitEnv } from "./registerLimit";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
@@ -161,22 +161,38 @@ publicApp.get("/oauth/request/:id", async (c) => {
 /** The consent page sends the browser back here with either a signed code or an error. */
 publicApp.get("/oauth/callback", (c) => oauthCallback(c, new URL(c.req.url).searchParams, false));
 
-/** The Continue button on the confirm page posts here, with the token paired with this browser's cookie. */
+/**
+ * The Continue button on the confirm page posts here, with the token paired with this browser's cookie. It sends a
+ * small url-encoded form; anything else is refused before it is read.
+ */
 publicApp.post("/oauth/callback", async (c) => {
-  const form = await c.req.parseBody();
+  callbackHeaders(c);
+  const type = c.req.header("Content-Type") ?? "";
+  if (!type.startsWith("application/x-www-form-urlencoded") || Number(c.req.header("Content-Length") ?? 0) > 4096) {
+    return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
+  }
+  const body = await c.req.text();
+  if (body.length > 4096) return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
+  const form = new URLSearchParams(body);
   const q = new URLSearchParams();
-  for (const k of ["request", "code", "error", "confirm"]) if (typeof form[k] === "string") q.set(k, form[k] as string);
+  for (const k of ["request", "code", "error", "confirm"]) if (form.get(k) !== null) q.set(k, form.get(k)!);
   return oauthCallback(c, q, true);
 });
 
-async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolean) {
-  const env = c.env as Env;
+/**
+ * Callback pages are never cached or framed (a framed Continue button could be pressed by a trick), and send a
+ * Referer only to this origin: the Continue press can show where it came from, the client never sees the code in one.
+ */
+function callbackHeaders(c: any) {
   c.header("Cache-Control", "no-store");
-  // Its pages are never framed (a framed Continue button could be pressed by a trick) and never send the code on
-  // in a Referer (#2323 step 3).
   c.header("X-Frame-Options", "DENY");
   c.header("Content-Security-Policy", "frame-ancestors 'none'");
-  c.header("Referrer-Policy", "no-referrer");
+  c.header("Referrer-Policy", "same-origin");
+}
+
+async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolean) {
+  const env = c.env as Env;
+  callbackHeaders(c);
   const requestId = q.get("request");
   const parked = await peekPending(env, requestId);
   if (!parked) {
@@ -207,6 +223,12 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
   if (!pending) {
     return c.html(errorPage("This sign-in link has expired or was already used. Go back to your app and connect again."), 400);
   }
+  if (pressedContinue) c.header("Set-Cookie", clearConfirmCookie(requestId!));
+  // A client sending the browser back to this Worker's own origin could chain one sign-in into another as
+  // same-origin, past the confirm page (redirectPolicy.ts refuses openalex.org; this covers any host we answer on).
+  if (new URL(pending.request.redirectUri, "invalid:/").origin === new URL(c.req.url).origin) {
+    return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
+  }
   // Same rule as /authorize, at the last step before the code leaves: a request parked before that rule shipped
   // must not complete either (#2323).
   if (redirectUriProblem(pending.request.redirectUri)) {
@@ -218,7 +240,7 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
     u.searchParams.set("error_description", description);
     if (pending.request.state) u.searchParams.set("state", pending.request.state);
     if (pending.request.issuer) u.searchParams.set("iss", pending.request.issuer);
-    if (kind !== "web") return c.redirect(u.toString(), 302);
+    if (kind !== "web") return c.redirect(u.toString(), pressedContinue ? 303 : 302);
     // An error to a web host OpenAlex doesn't recognise waits for the person's click on a link that names the host,
     // even from the consent page: Cancel on an attacker's consent link must not land on the attacker's site.
     console.log(JSON.stringify({ event: "oauth_callback_error_shown", error }));
@@ -263,7 +285,7 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
     props,
   });
   if (keep) c.executionCtx.waitUntil(keep());
-  return c.redirect(redirectTo, 302);
+  return c.redirect(redirectTo, pressedContinue ? 303 : 302);
 }
 
 publicApp.notFound((c) => c.json({ error: "Not found. The MCP endpoint is /mcp.", docs: DOCS_URL }, 404));

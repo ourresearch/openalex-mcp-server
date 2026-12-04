@@ -82,7 +82,7 @@ export function redirectUriProblem(uri: unknown): string | null {
   if (u.protocol === "https:") {
     // Our own pages count as "came from OpenAlex" at /oauth/callback (callbackGuard.ts), so a client that sends the
     // browser back to an OpenAlex address could chain one sign-in into another past the confirm page (#2323 step 3).
-    const host = u.hostname.replace(/\.$/, "");
+    const host = u.hostname.replace(/\.+$/, "");
     return host === "openalex.org" || host.endsWith(".openalex.org") ? "redirect URI must not point at OpenAlex itself" : null;
   }
   if (u.protocol === "http:") return LOOPBACK_HOSTS.has(u.hostname) ? null : SCHEME_RULE;

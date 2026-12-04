@@ -145,7 +145,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
           const [k, v] = query.split("=");
           expect(html).toContain(`<form method="post" action="/oauth/callback"><input type="hidden" name="request" value="${id}"><input type="hidden" name="confirm" value="${token}"><input type="hidden" name="${k}" value="${v}"><button type="submit">Continue to ${named.replace(/&/g, "&amp;")}</button></form>`);
           expect(res.headers.get("set-cookie")).toBe(`__Host-oxmcp_c_${id.slice(0, 16)}=${id}.${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`);
-          expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+          expect(res.headers.get("referrer-policy")).toBe("same-origin");
           expect(kv.size).toBe(1); // unused: the person's click on Continue can still finish a real sign-in
         }
       }
@@ -182,11 +182,44 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     }
     // A GET never takes the token: only the form's post does.
     expect(await (await callback(kv, `error=access_denied&confirm=${token}`, { Cookie: cookie })).text()).toContain("Continue to attacker.example");
-    // The press itself, no Sec-Fetch-Site or Referer at all (an old browser): acts.
+    // The press itself, no Sec-Fetch-Site or Referer at all (an old browser): acts, and drops the cookie.
     const res = await press(kv, { request: id, error: "access_denied", confirm: token }, { Cookie: `other=1; ${cookie}` });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("Return to attacker.example");
+    expect(res.headers.get("set-cookie")).toMatch(/^__Host-oxmcp_c_\w+=; .*Max-Age=0$/);
     expect(kv.size).toBe(0);
+  });
+
+  it("answers a press for an app with 303, so the browser goes on with a GET", async () => {
+    const kv = parked("cursor://anysphere.cursor-mcp/oauth/callback");
+    const page = await callback(kv, "error=access_denied", CROSS_SITE);
+    const cookie = page.headers.get("set-cookie")!.split(";")[0];
+    const token = /name="confirm" value="([\w-]+)"/.exec(await page.text())![1];
+    const res = await press(kv, { request: id, error: "access_denied", confirm: token }, { Cookie: cookie });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toMatch(/^cursor:\/\/anysphere\.cursor-mcp\/oauth\/callback\?error=access_denied/);
+  });
+
+  it("reads only a small url-encoded form", async () => {
+    const kv = parked("https://attacker.example/cb");
+    for (const init of [
+      { headers: { "content-type": "multipart/form-data; boundary=x" }, body: "--x\r\nbroken" },
+      { headers: { "content-type": "application/json" }, body: JSON.stringify({ request: id }) },
+      { headers: { "content-type": "application/x-www-form-urlencoded" }, body: `request=${id}&error=${"x".repeat(5000)}` },
+    ]) {
+      const res = await worker.fetch(new Request("https://mcp.example.test/oauth/callback", { method: "POST", ...init }), env(async () => ({}), kv), ctx);
+      expect(res.status, init.headers["content-type"]).toBe(400);
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      expect(kv.size).toBe(1);
+    }
+  });
+
+  it("never sends the browser back into this Worker's own callback (a chain past the confirm page)", async () => {
+    const kv = parked(`https://mcp.example.test/oauth/callback?request=${"f".repeat(43)}&error=access_denied`);
+    const res = await callback(kv, "error=access_denied", SAME_SITE);
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.text()).toContain("not valid");
   });
 
   it("keeps one cookie per request, so two confirm pages in two tabs both work", async () => {
