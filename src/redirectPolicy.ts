@@ -33,7 +33,7 @@ const KNOWN_APP_SCHEMES = new Set([
 const WRAPPED_URL = /^\/*(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|vbscript|data|file|blob|about|ftp|wss?):)/i;
 
 /** An app link's authority: a host (or bracketed IP literal) and, optionally, a port of digits. No user info. */
-const APP_AUTHORITY = /^(?:\[[0-9a-f:.]+\]|[^:@[\]]*)(?::\d+)?$/i;
+const APP_AUTHORITY = /^(?:\[[0-9a-f:.]+\]|[^:@[\]]+)(?::\d+)?$/i;
 
 /**
  * Does the text after a private-use scheme carry another URI? The fixed list in WRAPPED_URL misses opaque wrappers
@@ -43,7 +43,11 @@ const APP_AUTHORITY = /^(?:\[[0-9a-f:.]+\]|[^:@[\]]*)(?::\d+)?$/i;
  */
 function wrapsAnotherUri(rest: string): boolean {
   if (WRAPPED_URL.test(rest)) return true;
-  if (rest.startsWith("//")) return !APP_AUTHORITY.test(rest.slice(2).split(/[/?]/, 1)[0]);
+  // "//authority" only with two slashes: "///x" has an empty authority and its path is checked like an opaque one.
+  if (rest.startsWith("//") && !rest.startsWith("///")) {
+    const authority = rest.slice(2).split(/[/?#]/, 1)[0];
+    return authority !== "" && !APP_AUTHORITY.test(authority);
+  }
   return /^\/*[a-z][a-z0-9+.-]*:/i.test(rest);
 }
 

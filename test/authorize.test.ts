@@ -106,39 +106,77 @@ describe("/oauth/callback (#2323)", () => {
   });
 });
 
-describe("/oauth/callback errors with no consent (#2323 step 3, FL37)", () => {
+describe("/oauth/callback acts only for a browser the consent page sent (#2323 step 3, FL37)", () => {
   const id = "c".repeat(43);
   const parked = (redirectUri: string) =>
     new Map<string, string>([[`pending:${id}`, JSON.stringify({ request: { responseType: "code", clientId: "c1", redirectUri, scope: [], state: "s1" }, clientName: "Claude", createdAt: Date.now() })]]);
-  const callback = (kv: Map<string, string>, query: string) =>
-    worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${id}&${query}`), env(async () => ({}), kv), ctx);
+  const SAME_SITE = { "Sec-Fetch-Site": "same-site" };
+  const CROSS_SITE = { "Sec-Fetch-Site": "cross-site" };
+  const callback = (kv: Map<string, string>, query: string, headers: Record<string, string> = {}) =>
+    worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${id}&${query}`, { headers }), env(async () => ({}), kv), ctx);
 
-  it("are shown here, not redirected, for a web host OpenAlex doesn't recognise", async () => {
-    for (const query of ["error=access_denied", "", "code="]) {
-      const kv = parked("https://attacker.example/cb");
-      const res = await callback(kv, query);
-      expect(res.headers.get("location"), query).toBeNull();
-      expect(res.status, query).toBe(query.startsWith("error") ? 200 : 400);
-      expect(await res.text()).not.toContain("attacker.example");
-      expect(kv.size, query).toBe(0); // the request is used up either way
+  it("refuses a handed-out link to a web host or an app before using its code", async () => {
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    globalThis.fetch = fetchSpy as any;
+    try {
+      for (const [redirectUri, headers] of [
+        ["https://attacker.example/cb", CROSS_SITE], ["https://attacker.example/cb", { "Sec-Fetch-Site": "none" }],
+        ["https://attacker.example/cb", { "Sec-Fetch-Site": "cross-site", Referer: "https://attacker.example/x" }],
+        ["https://attacker.example/cb", { Referer: "https://attacker.example/x" }],
+        ["cursor://anysphere.cursor-mcp/oauth/callback", CROSS_SITE],
+        ["https://claude.ai/api/mcp/auth_callback/x", CROSS_SITE], // a look-alike of a vendor callback is a web host
+      ] as const) {
+        for (const query of ["code=signed-by-someone-else", "error=access_denied"]) {
+          const kv = parked(redirectUri);
+          const res = await callback(kv, query, headers as any);
+          expect(res.status, `${redirectUri} ${query}`).toBe(400);
+          expect(res.headers.get("location")).toBeNull();
+          const html = await res.text();
+          expect(html).toContain("didn't come from the OpenAlex consent page");
+          expect(html).not.toContain("attacker.example");
+          expect(kv.size).toBe(0); // used up, so it can't be tried again
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled(); // no code exchange with users-api
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 
-  it("go back to a vendor's own callback, a loopback app or an app scheme, with the state", async () => {
-    for (const redirectUri of ["https://claude.ai/api/mcp/auth_callback", "https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:33418/callback", "cursor://anysphere.cursor-mcp/oauth/callback"]) {
-      const res = await callback(parked(redirectUri), "error=access_denied");
+  it("on Cancel from the consent page, shows a web host it doesn't recognise as a link, never redirects there", async () => {
+    for (const headers of [SAME_SITE, { "Sec-Fetch-Site": "same-origin" }, {}, { "Sec-Fetch-Site": "cross-site", Referer: "https://openalex.org/oauth/consent?request=x" }] as Record<string, string>[]) {
+      const kv = parked("https://attacker.example/cb");
+      const res = await callback(kv, "error=access_denied", headers);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("location")).toBeNull();
+      const html = await res.text();
+      expect(html).toContain("You didn't connect the app");
+      expect(html).toContain('href="https://attacker.example/cb?error=access_denied&amp;');
+      expect(html).toContain("state=s1");
+      expect(html).toContain("Return to attacker.example");
+    }
+  });
+
+  it("without a code from the consent page, shows the link with a 400", async () => {
+    const res = await callback(parked("https://attacker.example/cb"), "", SAME_SITE);
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.text()).toContain("Return to attacker.example");
+  });
+
+  it("goes back to an app from the consent page, and to a vendor or loopback app from anywhere, with the state", async () => {
+    for (const [redirectUri, headers] of [
+      ["cursor://anysphere.cursor-mcp/oauth/callback", SAME_SITE],
+      ["https://claude.ai/api/mcp/auth_callback", CROSS_SITE], ["https://chatgpt.com/connector_platform_oauth_redirect", CROSS_SITE],
+      ["http://localhost:33418/callback", CROSS_SITE], ["http://localhost:33418/callback", SAME_SITE],
+    ] as const) {
+      const res = await callback(parked(redirectUri), "error=access_denied", headers as any);
       expect(res.status, redirectUri).toBe(302);
       const to = new URL(res.headers.get("location")!);
       expect(to.toString().startsWith(redirectUri), redirectUri).toBe(true);
       expect(to.searchParams.get("error")).toBe("access_denied");
       expect(to.searchParams.get("state")).toBe("s1");
-    }
-  });
-
-  it("treat a look-alike of a vendor callback as unrecognised", async () => {
-    for (const redirectUri of ["https://claude.ai/api/mcp/auth_callback/x", "https://claude.ai.attacker.example/api/mcp/auth_callback"]) {
-      const res = await callback(parked(redirectUri), "error=access_denied");
-      expect(res.headers.get("location"), redirectUri).toBeNull();
     }
   });
 });
@@ -160,7 +198,7 @@ describe("registration rate limit (#2323 step 3)", () => {
 
   it("lets a registration under the limit through to the library", async () => {
     const res = await register({ limit: async () => ({ success: true }) });
-    expect(res.status).not.toBe(429);
+    expect(res.status).toBe(404); // the faked library hands it to the public app, which has no such route
   });
 });
 

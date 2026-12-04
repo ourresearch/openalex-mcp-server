@@ -79,6 +79,8 @@ describe("redirectUriProblem", () => {
       "com.example.app:view-source:http://attacker.example/cb",
       "com.example.app:/view-source:http://attacker.example/cb",
       "com.example.app:x-callback:attacker",
+      "com.example.app:///view-source:http://attacker.example/cb",
+      "com.example.app:///x-callback:attacker",
     ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL/);
     // An authority that isn't host[:port]: the URL parser or the user-info rule may refuse it first.
     for (const uri of [
@@ -86,6 +88,7 @@ describe("redirectUriProblem", () => {
       "cursor://anysphere.cursor-mcp:x/oauth/callback",
       "cursor://user@anysphere.cursor-mcp/oauth/callback",
       "cursor://:@anysphere.cursor-mcp/oauth/callback",
+      "com.example.app://:8080/cb",
     ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL|not a valid URL|user name/);
   });
 
@@ -95,6 +98,7 @@ describe("redirectUriProblem", () => {
       "com.example.app://localhost:8080?x=1",
       "com.example.app://[::1]:8080/cb",
       "com.example.app://",
+      "com.example.app:///oauth2redirect",
       "com.example.app:/oauth2redirect",
       "com.example.app:oauth2redirect",
       "com.googleusercontent.apps.123-abc:/oauth2redirect",

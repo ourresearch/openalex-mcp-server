@@ -28,9 +28,9 @@
   },
   // OAuth state (clients, grants, tokens; props encrypted) lives in KV.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e3a7ccaccec5489982e0f3a399fe9ba4" }],
-  // Dynamic client registration: at most 10 a minute per address (src/registerLimit.ts, oxjob #2323).
+  // Dynamic client registration: about 30 a minute per address, per Cloudflare location (src/registerLimit.ts, oxjob #2323).
   // Not inherited by env.production: it has its own below, with its own namespace.
-  "ratelimits": [{ "name": "REGISTER_LIMITER", "namespace_id": "23232", "simple": { "limit": 10, "period": 60 } }],
+  "ratelimits": [{ "name": "REGISTER_LIMITER", "namespace_id": "23232", "simple": { "limit": 30, "period": 60 } }],
   // Nightly sweep of expired grants/tokens (OAuthProvider.purgeExpiredData).
   "triggers": { "crons": ["17 3 * * *"] },
   "analytics_engine_datasets": [
@@ -68,7 +68,7 @@
         "OPENAI_APPS_CHALLENGE": ""
       },
       "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "9ecb8f9f356949a48e217271bbf968fe" }],
-      "ratelimits": [{ "name": "REGISTER_LIMITER", "namespace_id": "23231", "simple": { "limit": 10, "period": 60 } }],
+      "ratelimits": [{ "name": "REGISTER_LIMITER", "namespace_id": "23231", "simple": { "limit": 30, "period": 60 } }],
       "triggers": { "crons": ["17 3 * * *"] },
       "analytics_engine_datasets": [
         { "binding": "ANALYTICS", "dataset": "openalex_mcp_requests" }

@@ -18,7 +18,8 @@ import {
   type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, consentUrl, exchangeCode, ExchangeError,
   grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
-import { consentInfo, errorRedirectAllowed } from "./consentInfo";
+import { consentInfo, destinationKind } from "./consentInfo";
+import { cameFromConsentPage } from "./callbackGuard";
 import { registerRateLimited, type RegisterLimitEnv } from "./registerLimit";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
@@ -170,23 +171,31 @@ publicApp.get("/oauth/callback", async (c) => {
   if (redirectUriProblem(pending.request.redirectUri)) {
     return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
   }
+  // The callback acts only for a browser the consent page sent here (callbackGuard.ts): a handed-out link would
+  // otherwise make mcp.openalex.org bounce whoever follows it to the client's site (#2323 step 3, FL37). A vendor's
+  // own callback and a loopback app gain an attacker nothing, so those keep working from any browser.
+  const kind = destinationKind(pending.request.redirectUri);
+  if ((kind === "web" || kind === "app") && !cameFromConsentPage(c.req.raw, env.OPENALEX_WEB_BASE)) {
+    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind,
+      sec_fetch_site: c.req.header("Sec-Fetch-Site")?.slice(0, 20) ?? null }));
+    return c.html(errorPage("This sign-in link didn't come from the OpenAlex consent page, so it wasn't used. Go back to your app and connect again."), 400);
+  }
   const back = (error: string, description: string) => {
-    // Nobody consented on this path: send the error only where it can't be an open redirect (#2323 step 3, FL37).
-    if (!errorRedirectAllowed(pending.request.redirectUri)) {
-      console.log(JSON.stringify({ event: "oauth_callback_error_shown", error }));
-      const declined = Boolean(q.get("error"));
-      return c.html(errorPage(declined
-        ? "You didn't connect the app to your OpenAlex account, so nothing was shared with it. You can close this tab."
-        : error === "temporarily_unavailable"
-          ? "OpenAlex accounts are unavailable right now. Go back to your app and try again in a minute."
-          : "This sign-in didn't complete. Go back to your app and connect again."), declined ? 200 : 400);
-    }
     const u = new URL(pending.request.redirectUri);
     u.searchParams.set("error", error);
     u.searchParams.set("error_description", description);
     if (pending.request.state) u.searchParams.set("state", pending.request.state);
     if (pending.request.issuer) u.searchParams.set("iss", pending.request.issuer);
-    return c.redirect(u.toString(), 302);
+    if (kind !== "web") return c.redirect(u.toString(), 302);
+    // An error to a web host OpenAlex doesn't recognise waits for the person's click on a link that names the host,
+    // even from the consent page: Cancel on an attacker's consent link must not land on the attacker's site.
+    console.log(JSON.stringify({ event: "oauth_callback_error_shown", error }));
+    const declined = error === "access_denied" && Boolean(q.get("error"));
+    return c.html(returnPage(declined
+      ? "You didn't connect the app to your OpenAlex account, so nothing was shared with it."
+      : error === "temporarily_unavailable"
+        ? "OpenAlex accounts are unavailable right now. Try connecting again in a minute."
+        : "This sign-in didn't complete. Connect again from your app.", u), declined ? 200 : 400);
   };
   if (q.get("error")) return back("access_denied", "The user declined to connect their OpenAlex account.");
   const code = q.get("code");
@@ -227,9 +236,16 @@ publicApp.get("/oauth/callback", async (c) => {
 
 publicApp.notFound((c) => c.json({ error: "Not found. The MCP endpoint is /mcp.", docs: DOCS_URL }, 404));
 
-function errorPage(message: string): string {
-  const esc = message.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
-  return `<!doctype html><meta charset="utf-8"><title>OpenAlex MCP</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1>OpenAlex</h1><p>${esc}</p></body>`;
+const escHtml = (text: string) =>
+  text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
+
+function errorPage(message: string, extra = ""): string {
+  return `<!doctype html><meta charset="utf-8"><title>OpenAlex MCP</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1>OpenAlex</h1><p>${escHtml(message)}</p>${extra}</body>`;
+}
+
+/** An error page with a link back to the app's own https callback (carrying the error and state), named by its host. */
+function returnPage(message: string, back: URL): string {
+  return errorPage(message, `<p><a href="${escHtml(back.toString())}" rel="noreferrer">Return to ${escHtml(back.host)}</a>, or close this tab.</p>`);
 }
 
 // ---------------------------------------------------------------------------------------------

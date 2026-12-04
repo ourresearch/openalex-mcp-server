@@ -17,13 +17,16 @@ describe("registerLimitKey", () => {
     expect(registerLimitKey(req("2001:DB8:AA:1:1:2:3:4"))).toBe(k);
     expect(registerLimitKey(req("::1"))).toBe("v6:0:0:0:0");
     expect(registerLimitKey(req("2001:db8::"))).toBe("v6:2001:db8:0:0");
-    expect(registerLimitKey(req("::ffff:192.0.2.1"))).toBe("v6:0:0:0:0");
+    expect(registerLimitKey(req("::ffff:192.0.2.1"))).toBe("v4:192.0.2.1");
+    expect(registerLimitKey(req("::ffff:c000:201"))).toBe("v4:192.0.2.1");
     expect(registerLimitKey(req("64:ff9b::192.0.2.1"))).toBe("v6:64:ff9b:0:0");
   });
 
   it("falls back to the raw text for something that isn't an address, and to null for none", () => {
     expect(registerLimitKey(req("1:2:3"))).toBe("v6:1:2:3");
     expect(registerLimitKey(req("1::2::3"))).toBe("v6:1::2::3");
+    expect(registerLimitKey(req("::ffff:192..2.1"))).toBe("v6:::ffff:192..2.1");
+    expect(registerLimitKey(req("::ffff:192.0.2.0x1"))).toBe("v6:::ffff:192.0.2.0x1");
     expect(registerLimitKey(req(null))).toBeNull();
   });
 });
@@ -52,6 +55,7 @@ describe("registerRateLimited", () => {
   it("tells a browser client why, in JSON it may read", async () => {
     const res = (await registerRateLimited(req("198.51.100.7"), { REGISTER_LIMITER: limiter(false) as any }))!;
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(res.headers.get("access-control-expose-headers")).toBe("retry-after");
     expect(res.headers.get("content-type")).toBe("application/json");
     expect(await res.json()).toMatchObject({ error: "too_many_requests" });
   });

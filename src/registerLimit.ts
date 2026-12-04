@@ -5,8 +5,9 @@
  * 90-day client record to KV. Without a limit one address could fill KV with records or mint clients by the thousand.
  * Real clients register once per connect, so a few a minute from one address is already a lot.
  *
- * Cloudflare's Workers rate-limit binding counts per key per Cloudflare location (approximate, eventually
- * consistent), with a 10- or 60-second window. The key is the client's address: an IPv6 address by its /64,
+ * The limit (wrangler.jsonc, 30 a minute) leaves room for a shared address: a campus NAT, a hosted gateway that
+ * registers per user. Cloudflare's Workers rate-limit binding counts per key per Cloudflare location (approximate,
+ * eventually consistent), with a 10- or 60-second window, so this caps a flood, not a precise rate. The key is the client's address: an IPv6 address by its /64,
  * because one host commonly holds a whole /64. A request without an address, or a limiter that fails, is let
  * through: this guards KV, it isn't the security boundary (redirectPolicy.ts and the consent page are).
  */
@@ -24,7 +25,13 @@ export function registerLimitKey(request: Request): string | null {
   if (!ip) return null;
   if (!ip.includes(":")) return `v4:${ip}`;
   const groups = expandIpv6(ip);
-  return groups ? `v6:${groups.slice(0, 4).join(":")}` : `v6:${ip.toLowerCase()}`;
+  if (!groups) return `v6:${ip.toLowerCase()}`;
+  // An IPv4-mapped address (::ffff:a.b.c.d) is that IPv4 address: key it the same way.
+  if (groups.slice(0, 5).every((g) => g === "0") && groups[5] === "ffff") {
+    const [hi, lo] = [parseInt(groups[6], 16), parseInt(groups[7], 16)];
+    return `v4:${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return `v6:${groups.slice(0, 4).join(":")}`;
 }
 
 /** The eight 16-bit groups of an IPv6 address, lower case without leading zeros, or null if it isn't one. */
@@ -38,8 +45,10 @@ function expandIpv6(ip: string): string[] | null {
   // An embedded IPv4 tail (::ffff:1.2.3.4) is two groups.
   const last = (tail.length ? tail : head).at(-1);
   if (last && last.includes(".")) {
-    const o = last.split(".").map(Number);
-    if (o.length !== 4 || o.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const parts = last.split(".");
+    if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return null;
+    const o = parts.map(Number);
+    if (o.some((n) => n > 255)) return null;
     const v4 = [((o[0] << 8) | o[1]).toString(16), ((o[2] << 8) | o[3]).toString(16)];
     if (tail.length) tail = [...tail.slice(0, -1), ...v4];
     else head = [...head.slice(0, -1), ...v4];
@@ -77,8 +86,9 @@ export async function registerRateLimited(request: Request, env: RegisterLimitEn
         "content-type": "application/json",
         "retry-after": "60",
         "cache-control": "no-store",
-        // A browser-based MCP client registers with fetch: let it read why.
+        // A browser-based MCP client registers with fetch: let it read why, and when to try again.
         "access-control-allow-origin": "*",
+        "access-control-expose-headers": "retry-after",
       },
     },
   );
