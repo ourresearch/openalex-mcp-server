@@ -84,3 +84,23 @@ export function consentInfo(request: AuthRequest, selfChosenName: string, expire
     expires_in: Math.max(0, Math.floor(expiresIn)),
   };
 }
+
+/**
+ * May /oauth/callback send an error (the person declined, or no valid code came back) to this redirect URI? Nobody
+ * has consented at that point, and anyone can register a client and start /authorize, so a redirect to a web host
+ * the client chose would make mcp.openalex.org an open redirector (RFC 9700 4.11.2; #1762 FL37), the same reason
+ * /authorize shows its errors on its own page. A vendor's exact callback, a loopback address and an app scheme stay
+ * on the vendor or on the person's own computer, so those get the error the OAuth spec asks for (RFC 6749 4.1.2.1).
+ */
+export function errorRedirectAllowed(redirectUri: string): boolean {
+  if (VERIFIED_REDIRECT_URIS[redirectUri]) return true;
+  let u: URL;
+  try {
+    u = new URL(redirectUri);
+  } catch {
+    return false;
+  }
+  if (u.protocol === "https:") return false;
+  if (u.protocol === "http:") return LOOPBACK_HOSTS.has(u.hostname);
+  return true; // an app scheme, already allowed by redirectPolicy.ts
+}

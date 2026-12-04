@@ -86,11 +86,14 @@ export async function takePending(env: AuthEnv, id: string | null | undefined): 
   return pending;
 }
 
-/** Where to send the browser for consent. */
-export function consentUrl(env: AuthEnv, requestId: string, clientName: string, callbackUrl: string): string {
+/**
+ * Where to send the browser for consent. The link carries no client name (#2323 step 3): anyone can edit a link, so
+ * the consent page reads the name, where the code goes and whether OpenAlex recognises the app from
+ * GET /oauth/request/:id, which reads the parked request.
+ */
+export function consentUrl(env: AuthEnv, requestId: string, callbackUrl: string): string {
   const u = new URL("/oauth/consent", env.OPENALEX_WEB_BASE);
   u.searchParams.set("request", requestId);
-  u.searchParams.set("client", clientName);
   u.searchParams.set("return", callbackUrl);
   return u.toString();
 }

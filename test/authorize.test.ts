@@ -106,6 +106,64 @@ describe("/oauth/callback (#2323)", () => {
   });
 });
 
+describe("/oauth/callback errors with no consent (#2323 step 3, FL37)", () => {
+  const id = "c".repeat(43);
+  const parked = (redirectUri: string) =>
+    new Map<string, string>([[`pending:${id}`, JSON.stringify({ request: { responseType: "code", clientId: "c1", redirectUri, scope: [], state: "s1" }, clientName: "Claude", createdAt: Date.now() })]]);
+  const callback = (kv: Map<string, string>, query: string) =>
+    worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${id}&${query}`), env(async () => ({}), kv), ctx);
+
+  it("are shown here, not redirected, for a web host OpenAlex doesn't recognise", async () => {
+    for (const query of ["error=access_denied", "", "code="]) {
+      const kv = parked("https://attacker.example/cb");
+      const res = await callback(kv, query);
+      expect(res.headers.get("location"), query).toBeNull();
+      expect(res.status, query).toBe(query.startsWith("error") ? 200 : 400);
+      expect(await res.text()).not.toContain("attacker.example");
+      expect(kv.size, query).toBe(0); // the request is used up either way
+    }
+  });
+
+  it("go back to a vendor's own callback, a loopback app or an app scheme, with the state", async () => {
+    for (const redirectUri of ["https://claude.ai/api/mcp/auth_callback", "https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:33418/callback", "cursor://anysphere.cursor-mcp/oauth/callback"]) {
+      const res = await callback(parked(redirectUri), "error=access_denied");
+      expect(res.status, redirectUri).toBe(302);
+      const to = new URL(res.headers.get("location")!);
+      expect(to.toString().startsWith(redirectUri), redirectUri).toBe(true);
+      expect(to.searchParams.get("error")).toBe("access_denied");
+      expect(to.searchParams.get("state")).toBe("s1");
+    }
+  });
+
+  it("treat a look-alike of a vendor callback as unrecognised", async () => {
+    for (const redirectUri of ["https://claude.ai/api/mcp/auth_callback/x", "https://claude.ai.attacker.example/api/mcp/auth_callback"]) {
+      const res = await callback(parked(redirectUri), "error=access_denied");
+      expect(res.headers.get("location"), redirectUri).toBeNull();
+    }
+  });
+});
+
+describe("registration rate limit (#2323 step 3)", () => {
+  const register = (limiter: any, ip = "203.0.113.9") => worker.fetch(new Request("https://mcp.example.test/oauth/register", {
+    method: "POST", headers: { "content-type": "application/json", "CF-Connecting-IP": ip },
+    body: JSON.stringify({ client_name: "x", redirect_uris: ["https://a.example/cb"] }),
+  }), { ...env(async () => ({})), REGISTER_LIMITER: limiter }, ctx);
+
+  it("answers 429 before the library when the address is over the limit", async () => {
+    const keys: string[] = [];
+    const res = await register({ limit: async ({ key }: any) => { keys.push(key); return { success: false }; } });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("60");
+    expect(await res.json()).toMatchObject({ error: "too_many_requests" });
+    expect(keys).toEqual(["v4:203.0.113.9"]);
+  });
+
+  it("lets a registration under the limit through to the library", async () => {
+    const res = await register({ limit: async () => ({ success: true }) });
+    expect(res.status).not.toBe(429);
+  });
+});
+
 describe("registration callback (#2323)", () => {
   // The library rejects a registration when the callback returns an object ({code, description, status}) and allows
   // it on undefined (workers-oauth-provider 0.10.3, handleClientRegistration).

@@ -41,11 +41,12 @@ describe("pending requests", () => {
     expect(await takePending(e, null)).toBeNull();
   });
   it("builds the consent URL", () => {
-    const u = new URL(consentUrl(env(), "abc", "Claude", "https://mcp.openalex.org/oauth/callback"));
+    const u = new URL(consentUrl(env(), "abc", "https://mcp.openalex.org/oauth/callback"));
     expect(u.origin + u.pathname).toBe("https://openalex.org/oauth/consent");
     expect(u.searchParams.get("request")).toBe("abc");
-    expect(u.searchParams.get("client")).toBe("Claude");
     expect(u.searchParams.get("return")).toBe("https://mcp.openalex.org/oauth/callback");
+    // No client name in the link: anyone can edit it, so the page reads the name from the Worker (#2323 step 3).
+    expect([...u.searchParams.keys()].sort()).toEqual(["request", "return"]);
   });
 });
 

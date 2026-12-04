@@ -18,7 +18,8 @@ import {
   type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, consentUrl, exchangeCode, ExchangeError,
   grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
-import { consentInfo } from "./consentInfo";
+import { consentInfo, errorRedirectAllowed } from "./consentInfo";
+import { registerRateLimited, type RegisterLimitEnv } from "./registerLimit";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
 import { reportError, withErrorReporting, type SentryEnv } from "./sentry";
@@ -26,7 +27,7 @@ import {
   cimdClientIdOf, ensureCimdCached, isVendorCimdUrl, keepLastGood, openCimdCache,
 } from "./cimdLastGood";
 
-export interface Env extends AuthEnv, SentryEnv {
+export interface Env extends AuthEnv, SentryEnv, RegisterLimitEnv {
   ENVIRONMENT: string;
   OPENALEX_API_BASE: string;
   /** `core` previews the API's new-form OQL echo before its default flips (#1555); unset in wrangler.jsonc. */
@@ -125,7 +126,7 @@ publicApp.get("/authorize", async (c) => {
   const clientName = (client?.clientName ?? "An MCP client").slice(0, 120);
   const id = await storePending(env, request, clientName);
   const callback = new URL("/oauth/callback", c.req.url).toString();
-  return c.redirect(consentUrl(env, id, clientName, callback), 302);
+  return c.redirect(consentUrl(env, id, callback), 302);
 });
 
 /**
@@ -169,7 +170,17 @@ publicApp.get("/oauth/callback", async (c) => {
   if (redirectUriProblem(pending.request.redirectUri)) {
     return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
   }
-  const back =(error: string, description: string) => {
+  const back = (error: string, description: string) => {
+    // Nobody consented on this path: send the error only where it can't be an open redirect (#2323 step 3, FL37).
+    if (!errorRedirectAllowed(pending.request.redirectUri)) {
+      console.log(JSON.stringify({ event: "oauth_callback_error_shown", error }));
+      const declined = Boolean(q.get("error"));
+      return c.html(errorPage(declined
+        ? "You didn't connect the app to your OpenAlex account, so nothing was shared with it. You can close this tab."
+        : error === "temporarily_unavailable"
+          ? "OpenAlex accounts are unavailable right now. Go back to your app and try again in a minute."
+          : "This sign-in didn't complete. Go back to your app and connect again."), declined ? 200 : 400);
+    }
     const u = new URL(pending.request.redirectUri);
     u.searchParams.set("error", error);
     u.searchParams.set("error_description", description);
@@ -371,6 +382,9 @@ async function seedCimd(env: Env, clientId: string | undefined): Promise<(() => 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withErrorReporting({ env, waitUntil: (p) => ctx.waitUntil(p), request }, "fetch", async () => {
+      // Before the library: a registration over the per-address limit never reaches KV (#2323 step 3).
+      const limited = await registerRateLimited(request, env);
+      if (limited) return limited;
       const named = cimdClientIdOf(request); // undefined, synchronously, for everything but vendor /authorize and /oauth/token
       const keep = named ? await seedCimd(env, await named.catch(() => undefined)) : undefined;
       const response = await providerFor(env).fetch(request, env, ctx);

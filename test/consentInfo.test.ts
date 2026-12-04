@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { consentInfo } from "../src/consentInfo";
+import { consentInfo, errorRedirectAllowed } from "../src/consentInfo";
 
 // #2323 step 2: the consent page shows where the code goes and whether OpenAlex recognises the destination, from the
 // request the Worker validated, never from the consent link.
@@ -55,5 +55,16 @@ describe("consentInfo", () => {
   it("reports whole seconds left, never negative", () => {
     expect(consentInfo(req("c1", "https://a.example/cb"), "A", -5).expires_in).toBe(0);
     expect(consentInfo(req("c1", "https://a.example/cb"), "A", 0.6).expires_in).toBe(0);
+  });
+});
+
+describe("errorRedirectAllowed (#2323 step 3)", () => {
+  it("allows a vendor's exact callback, loopback http and app schemes; refuses other web hosts", () => {
+    for (const uri of ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback", "https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:1/cb", "http://127.0.0.1:9/cb", "http://[::1]:9/cb", "cursor://anysphere.cursor-mcp/oauth/callback", "com.example.app:/cb"]) {
+      expect(errorRedirectAllowed(uri), uri).toBe(true);
+    }
+    for (const uri of ["https://attacker.example/cb", "https://claude.ai/api/mcp/auth_callback?x=1", "https://chatgpt.com/other", "http://attacker.example/cb", "not a url"]) {
+      expect(errorRedirectAllowed(uri), uri).toBe(false);
+    }
   });
 });
