@@ -17,7 +17,7 @@
  * skip registration) and again just before the final redirect (requests parked before a deploy).
  */
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * Private-use schemes of native MCP clients that don't use the reverse-domain form. Add one only for a real client

@@ -68,11 +68,15 @@ export async function peekPending(env: AuthEnv, id: string | null | undefined): 
   if (!id || !ID_RE.test(id)) return null;
   const raw = await env.OAUTH_KV.get(pendingKey(id));
   if (!raw) return null;
+  let rec: Pending;
   try {
-    return JSON.parse(raw) as Pending;
+    rec = JSON.parse(raw) as Pending;
   } catch {
     return null;
   }
+  // KV can serve a record a little past its TTL; past its 10 minutes a request is gone, here and at the callback.
+  if (typeof rec.createdAt === "number" && Date.now() > rec.createdAt + PENDING_TTL_SECONDS * 1000) return null;
+  return rec;
 }
 
 /** Load and delete (single use). */
