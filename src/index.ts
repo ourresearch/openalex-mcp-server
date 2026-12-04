@@ -162,7 +162,24 @@ publicApp.get("/oauth/request/:id", async (c) => {
 publicApp.get("/oauth/callback", async (c) => {
   const env = c.env;
   const q = new URL(c.req.url).searchParams;
-  const pending = await takePending(env, q.get("request"));
+  c.header("Cache-Control", "no-store");
+  const requestId = q.get("request");
+  const parked = await peekPending(env, requestId);
+  if (!parked) {
+    return c.html(errorPage("This sign-in link has expired or was already used. Go back to your app and connect again."), 400);
+  }
+  // The callback acts on its own only for a browser the consent page sent here (callbackGuard.ts): a handed-out link
+  // would otherwise make mcp.openalex.org bounce whoever follows it to the client's site (#2323 step 3, FL37). For an
+  // unproven arrival it names the destination and waits for a click; the request stays unused until then. A vendor's
+  // own callback and a loopback app gain an attacker nothing, so those act from any browser.
+  const kind = destinationKind(parked.request.redirectUri);
+  if (!redirectUriProblem(parked.request.redirectUri) && (kind === "web" || kind === "app")
+      && !cameFromConsentPage(c.req.raw, env.OPENALEX_WEB_BASE)) {
+    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind,
+      sec_fetch_site: c.req.header("Sec-Fetch-Site")?.slice(0, 20) ?? null, has_referer: Boolean(c.req.header("Referer")) }));
+    return c.html(confirmPage(new URL(parked.request.redirectUri), c.req.url));
+  }
+  const pending = await takePending(env, requestId);
   if (!pending) {
     return c.html(errorPage("This sign-in link has expired or was already used. Go back to your app and connect again."), 400);
   }
@@ -170,15 +187,6 @@ publicApp.get("/oauth/callback", async (c) => {
   // must not complete either (#2323).
   if (redirectUriProblem(pending.request.redirectUri)) {
     return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
-  }
-  // The callback acts only for a browser the consent page sent here (callbackGuard.ts): a handed-out link would
-  // otherwise make mcp.openalex.org bounce whoever follows it to the client's site (#2323 step 3, FL37). A vendor's
-  // own callback and a loopback app gain an attacker nothing, so those keep working from any browser.
-  const kind = destinationKind(pending.request.redirectUri);
-  if ((kind === "web" || kind === "app") && !cameFromConsentPage(c.req.raw, env.OPENALEX_WEB_BASE)) {
-    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind,
-      sec_fetch_site: c.req.header("Sec-Fetch-Site")?.slice(0, 20) ?? null }));
-    return c.html(errorPage("This sign-in link didn't come from the OpenAlex consent page, so it wasn't used. Go back to your app and connect again."), 400);
   }
   const back = (error: string, description: string) => {
     const u = new URL(pending.request.redirectUri);
@@ -241,6 +249,17 @@ const escHtml = (text: string) =>
 
 function errorPage(message: string, extra = ""): string {
   return `<!doctype html><meta charset="utf-8"><title>OpenAlex MCP</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1>OpenAlex</h1><p>${escHtml(message)}</p>${extra}</body>`;
+}
+
+/**
+ * For a callback link that didn't arrive from the consent page: name where it leads and wait for a click on this same
+ * link (from this page the browser says same-origin). An app link is named by its scheme and authority.
+ */
+function confirmPage(destination: URL, self: string): string {
+  const where = destination.protocol === "https:" || destination.protocol === "http:"
+    ? destination.host : `${destination.protocol}//${destination.host}`;
+  return errorPage(`This sign-in link didn't come straight from the OpenAlex consent page. It continues to ${where}. Continue only if you just pressed Allow or Cancel on the OpenAlex page yourself.`,
+    `<p><a href="${escHtml(self)}" rel="noreferrer">Continue to ${escHtml(where)}</a></p>`);
 }
 
 /** An error page with a link back to the app's own https callback (carrying the error and state), named by its host. */

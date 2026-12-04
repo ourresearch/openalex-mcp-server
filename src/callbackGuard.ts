@@ -10,8 +10,9 @@
  * for a browser that says it came from there:
  * - `Sec-Fetch-Site: same-origin` or `same-site` (openalex.org and mcp.openalex.org are one site); a link followed
  *   from mail, chat or another site says `none` or `cross-site`, and a page can't set this header;
- * - or a `Referer` on the consent page's origin (the staging Worker on workers.dev is another site);
- * - or neither header at all (a browser too old to send Sec-Fetch-Site): it can't tell, so it lets the browser through.
+ * - or a `Referer` on the consent page's origin (the staging Worker on workers.dev is another site).
+ * Anything else, a missing header included, is unproven: the callback then asks the person to confirm the destination
+ * (a click on mcp.openalex.org itself is same-origin) instead of acting on its own.
  */
 export function cameFromConsentPage(request: Request, consentOrigin: string): boolean {
   const site = request.headers.get("Sec-Fetch-Site");
@@ -24,5 +25,5 @@ export function cameFromConsentPage(request: Request, consentOrigin: string): bo
       // an unparseable Referer says nothing
     }
   }
-  return site === null && !referer;
+  return false;
 }

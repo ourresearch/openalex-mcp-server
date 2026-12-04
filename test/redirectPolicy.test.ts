@@ -92,6 +92,12 @@ describe("redirectUriProblem", () => {
     ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL|not a valid URL|user name/);
   });
 
+  it("refuses whitespace before a wrapped URL, which the URL parser would keep or drop (#2323 step 3)", () => {
+    for (const uri of ["com.example.app: https://attacker.example/cb", "com.example.app:\thttps://attacker.example/cb", "com.example.app:\nhttps://attacker.example/cb"]) {
+      expect(redirectUriProblem(uri), JSON.stringify(uri)).toMatch(/spaces or control characters/);
+    }
+  });
+
   it("still allows app links with a host and a numeric port, or a plain path (#2323 step 3)", () => {
     for (const uri of [
       "com.example.app://localhost:8080/cb",

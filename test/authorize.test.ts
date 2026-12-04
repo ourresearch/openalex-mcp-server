@@ -115,27 +115,31 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
   const callback = (kv: Map<string, string>, query: string, headers: Record<string, string> = {}) =>
     worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${id}&${query}`, { headers }), env(async () => ({}), kv), ctx);
 
-  it("refuses a handed-out link to a web host or an app before using its code", async () => {
+  it("asks before acting on a link that didn't come from the consent page, and keeps the request unused", async () => {
     const realFetch = globalThis.fetch;
     const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
     globalThis.fetch = fetchSpy as any;
     try {
-      for (const [redirectUri, headers] of [
-        ["https://attacker.example/cb", CROSS_SITE], ["https://attacker.example/cb", { "Sec-Fetch-Site": "none" }],
-        ["https://attacker.example/cb", { "Sec-Fetch-Site": "cross-site", Referer: "https://attacker.example/x" }],
-        ["https://attacker.example/cb", { Referer: "https://attacker.example/x" }],
-        ["cursor://anysphere.cursor-mcp/oauth/callback", CROSS_SITE],
-        ["https://claude.ai/api/mcp/auth_callback/x", CROSS_SITE], // a look-alike of a vendor callback is a web host
+      for (const [redirectUri, headers, named] of [
+        ["https://attacker.example/cb", CROSS_SITE, "attacker.example"],
+        ["https://attacker.example/cb", { "Sec-Fetch-Site": "none" }, "attacker.example"],
+        ["https://attacker.example/cb", { "Sec-Fetch-Site": "cross-site", Referer: "https://attacker.example/x" }, "attacker.example"],
+        ["https://attacker.example/cb", { Referer: "https://attacker.example/x" }, "attacker.example"],
+        ["https://attacker.example/cb", {}, "attacker.example"], // no header at all: unproven too
+        ["cursor://anysphere.cursor-mcp/oauth/callback", CROSS_SITE, "cursor://anysphere.cursor-mcp"],
+        ["https://claude.ai/api/mcp/auth_callback/x", CROSS_SITE, "claude.ai"], // a look-alike of a vendor callback is a web host
       ] as const) {
         for (const query of ["code=signed-by-someone-else", "error=access_denied"]) {
           const kv = parked(redirectUri);
           const res = await callback(kv, query, headers as any);
-          expect(res.status, `${redirectUri} ${query}`).toBe(400);
+          expect(res.status, `${redirectUri} ${query}`).toBe(200);
           expect(res.headers.get("location")).toBeNull();
+          expect(res.headers.get("cache-control")).toBe("no-store");
           const html = await res.text();
-          expect(html).toContain("didn't come from the OpenAlex consent page");
-          expect(html).not.toContain("attacker.example");
-          expect(kv.size).toBe(0); // used up, so it can't be tried again
+          expect(html).toContain("didn't come straight from the OpenAlex consent page");
+          expect(html).toContain(`Continue to ${named}`);
+          expect(html).toContain(`href="https://mcp.example.test/oauth/callback?request=${id}&amp;${query}"`);
+          expect(kv.size).toBe(1); // unused: the person's click on Continue can still finish a real sign-in
         }
       }
       expect(fetchSpy).not.toHaveBeenCalled(); // no code exchange with users-api
@@ -144,8 +148,16 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     }
   });
 
+  it("acts on the Continue click (same-origin) like on the consent page's own navigation", async () => {
+    const kv = parked("https://attacker.example/cb");
+    const res = await callback(kv, "error=access_denied", { "Sec-Fetch-Site": "same-origin" });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Return to attacker.example");
+    expect(kv.size).toBe(0);
+  });
+
   it("on Cancel from the consent page, shows a web host it doesn't recognise as a link, never redirects there", async () => {
-    for (const headers of [SAME_SITE, { "Sec-Fetch-Site": "same-origin" }, {}, { "Sec-Fetch-Site": "cross-site", Referer: "https://openalex.org/oauth/consent?request=x" }] as Record<string, string>[]) {
+    for (const headers of [SAME_SITE, { "Sec-Fetch-Site": "same-origin" }, { "Sec-Fetch-Site": "cross-site", Referer: "https://openalex.org/oauth/consent?request=x" }, { Referer: "https://openalex.org/" }] as Record<string, string>[]) {
       const kv = parked("https://attacker.example/cb");
       const res = await callback(kv, "error=access_denied", headers);
       expect(res.status).toBe(200);

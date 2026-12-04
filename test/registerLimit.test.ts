@@ -26,6 +26,7 @@ describe("registerLimitKey", () => {
     expect(registerLimitKey(req("1:2:3"))).toBe("v6:1:2:3");
     expect(registerLimitKey(req("1::2::3"))).toBe("v6:1::2::3");
     expect(registerLimitKey(req("::ffff:192..2.1"))).toBe("v6:::ffff:192..2.1");
+    expect(registerLimitKey(req("1.2.3.4::"))).toBe("v6:1.2.3.4::"); // IPv4 notation only at the end
     expect(registerLimitKey(req("::ffff:192.0.2.0x1"))).toBe("v6:::ffff:192.0.2.0x1");
     expect(registerLimitKey(req(null))).toBeNull();
   });

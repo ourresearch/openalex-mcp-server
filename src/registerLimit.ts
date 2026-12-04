@@ -43,7 +43,8 @@ function expandIpv6(ip: string): string[] | null {
   let head = part(halves[0]);
   let tail = halves.length === 2 ? part(halves[1]) : [];
   // An embedded IPv4 tail (::ffff:1.2.3.4) is two groups.
-  const last = (tail.length ? tail : head).at(-1);
+  // IPv4 notation is only valid as the last two groups: after "::" when there is a tail, else at the very end.
+  const last = halves.length === 1 || tail.length ? (tail.length ? tail : head).at(-1) : undefined;
   if (last && last.includes(".")) {
     const parts = last.split(".");
     if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return null;
