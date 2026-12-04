@@ -200,12 +200,13 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     expect(res.headers.get("location")).toMatch(/^cursor:\/\/anysphere\.cursor-mcp\/oauth\/callback\?error=access_denied/);
   });
 
-  it("reads only a small url-encoded form", async () => {
+  it("reads only a small url-encoded form (8 KB)", async () => {
     const kv = parked("https://attacker.example/cb");
     for (const init of [
       { headers: { "content-type": "multipart/form-data; boundary=x" }, body: "--x\r\nbroken" },
       { headers: { "content-type": "application/json" }, body: JSON.stringify({ request: id }) },
-      { headers: { "content-type": "application/x-www-form-urlencoded" }, body: `request=${id}&error=${"x".repeat(5000)}` },
+      { headers: { "content-type": "application/x-www-form-urlencoded" }, body: `request=${id}&error=${"x".repeat(9000)}` },
+      { headers: { "content-type": "application/x-www-form-urlencoded-x" }, body: `request=${id}&error=access_denied` },
     ]) {
       const res = await worker.fetch(new Request("https://mcp.openalex.org/oauth/callback", { method: "POST", ...init }), env(async () => ({}), kv), ctx);
       expect(res.status, init.headers["content-type"]).toBe(400);
@@ -242,9 +243,9 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     expect((await at({ "Sec-Fetch-Site": "cross-site", Referer: "https://openalex.org/oauth/consent?request=x" })).status).toBe(302);
   });
 
-  it("refuses a streamed body over 4 KB that has no Content-Length", async () => {
+  it("refuses a streamed body over 8 KB that has no Content-Length", async () => {
     const kv = parked("https://attacker.example/cb");
-    const big = new ReadableStream({ start(ctrl) { for (let n = 0; n < 5; n++) ctrl.enqueue(new TextEncoder().encode("x".repeat(1000))); ctrl.close(); } });
+    const big = new ReadableStream({ start(ctrl) { for (let n = 0; n < 9; n++) ctrl.enqueue(new TextEncoder().encode("x".repeat(1000))); ctrl.close(); } });
     const res = await worker.fetch(new Request("https://mcp.openalex.org/oauth/callback", { method: "POST", headers: { "content-type": "Application/X-WWW-Form-Urlencoded" }, body: big, duplex: "half" } as any), env(async () => ({}), kv), ctx);
     expect(res.status).toBe(400);
     expect(kv.size).toBe(1);

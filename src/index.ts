@@ -163,12 +163,12 @@ publicApp.get("/oauth/callback", (c) => oauthCallback(c, new URL(c.req.url).sear
 
 /**
  * The Continue button on the confirm page posts here, with the token paired with this browser's cookie. It sends a
- * small url-encoded form; anything else is refused before it is read.
+ * small url-encoded form (at most 8 KB, room for a long code); anything else is refused.
  */
 publicApp.post("/oauth/callback", async (c) => {
   callbackHeaders(c);
-  const type = (c.req.header("Content-Type") ?? "").toLowerCase();
-  const body = type.startsWith("application/x-www-form-urlencoded") ? await readAtMost(c.req.raw, 4096) : null;
+  const type = (c.req.header("Content-Type") ?? "").split(";", 1)[0].trim().toLowerCase();
+  const body = type === "application/x-www-form-urlencoded" ? await readAtMost(c.req.raw, 8192) : null;
   if (body === null) return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
   const form = new URLSearchParams(body);
   const q = new URLSearchParams();
@@ -240,7 +240,7 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
     if (pressedContinue) {
       // A press that proves nothing: a browser that keeps no cookies and sends neither header, or a form posted from
       // elsewhere. Say so once instead of showing Continue again; the request stays unused until it expires.
-      return c.html(errorPage("Your browser didn't send back what this page needs to continue (it may block cookies for mcp.openalex.org). Go back to your app and connect again, or use another browser."), 400);
+      return c.html(errorPage(`Your browser didn't send back what this page needs to continue (it may block cookies for ${new URL(c.req.url).host}). Go back to your app and connect again, or use another browser.`), 400);
     }
     const token = randomId(18);
     c.header("Set-Cookie", confirmCookie(requestId!, token));
