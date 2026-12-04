@@ -43,6 +43,13 @@ describe("redirectUriProblem", () => {
       "windsurf://codeium.windsurf/oauth/callback",
       "zed://oauth/callback",
       "Cursor://anysphere.cursor-mcp/oauth/callback",
+      // real clients in the 2026-12-03 production census
+      "claude://claude.ai/mcp-auth-callback/sdk",
+      "workbuddy://workbuddy/mcp/custom-mcp%3Aopenalex/oauth/callback",
+      "workbuddy-ai://workbuddy/mcp/custom-mcp%3Aopenalex/oauth/callback",
+      "vscodium://saoudrizwan.claude-dev/mcp-auth/callback/a979400ee07737ee",
+      "codebuddycn://codebuddy-ide/mcp/openalex/oauth/callback",
+      "cherrystudio://plugins/mcp/oauth-callback",
     ]) expect(redirectUriProblem(uri), uri).toBeNull();
     for (const uri of [
       "microsoft-edge:http://attacker.example/cb",
@@ -60,6 +67,8 @@ describe("redirectUriProblem", () => {
     for (const uri of [
       "cursor:http://attacker.example/cb",
       "cursor://https://attacker.example/cb",
+      "claude:http://attacker.example/cb",
+      "claude://https://attacker.example/cb",
       "com.example.app:https://attacker.example/cb",
       "com.example.app:javascript:alert(1)",
       "com.example.app:///http://attacker.example/cb",

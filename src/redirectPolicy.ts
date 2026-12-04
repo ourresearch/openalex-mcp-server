@@ -23,7 +23,11 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
  * Private-use schemes of native MCP clients that don't use the reverse-domain form. Add one only for a real client
  * (the production OAUTH_KV census in #2323's step file is the source).
  */
-const KNOWN_APP_SCHEMES = new Set(["cursor:", "vscode:", "vscode-insiders:", "windsurf:", "zed:"]);
+const KNOWN_APP_SCHEMES = new Set([
+  "cursor:", "vscode:", "vscode-insiders:", "vscodium:", "windsurf:", "zed:",
+  // seen in production registrations (census 2026-12-03): Claude Code, WorkBuddy, CodeBuddy, Cherry Studio
+  "claude:", "workbuddy:", "workbuddy-ai:", "codebuddycn:", "cherrystudio:",
+]);
 
 /** A URL wrapped inside a private-use URI: "<scheme>:http://..." or "<scheme>://https://...". */
 const WRAPPED_URL = /^\/*(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|vbscript|data|file|blob|about|ftp|wss?):)/i;
