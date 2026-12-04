@@ -38,8 +38,9 @@ export interface ConsentInfo {
   /** Where the code goes: a web host, a loopback address (an app on this computer), or an app by its URI scheme. */
   redirect_kind: "web" | "loopback" | "app";
   /**
-   * The redirect URI's host with port, if it has one. Punycode, so look-alike letters show as xn--. For "app" it is the
-   * app link's authority (cursor://anysphere.cursor-mcp/...), which the app reads, not a network destination.
+   * The redirect URI's host with port, if it has one. Web and loopback hosts come back in punycode, so look-alike
+   * letters show as xn--. For "app" it is the app link's authority (cursor://anysphere.cursor-mcp/...), which the app
+   * reads, not a network destination; non-ASCII there comes back percent-encoded.
    */
   redirect_host: string | null;
   /** For "app": the URI scheme without the colon (e.g. "cursor"). */
