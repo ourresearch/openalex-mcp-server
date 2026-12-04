@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { redirectUriProblem, registrationProblem } from "../src/redirectPolicy";
+import { redirectSchemes, redirectUriProblem, registrationProblem } from "../src/redirectPolicy";
 
 // oxjob #2323: the MCP authorization spec says every redirect URI MUST be https or localhost.
 describe("redirectUriProblem", () => {
@@ -60,6 +60,9 @@ describe("redirectUriProblem", () => {
       "ldap://attacker.example/cb",
       "intent://attacker.example/cb",
       "myapp://cb",
+      "a.:/cb",
+      "a..b:/cb",
+      "a+b.c:/cb",
     ]) expect(redirectUriProblem(uri), uri).toMatch(/https/);
   });
 
@@ -116,5 +119,10 @@ describe("registrationProblem", () => {
     expect(registrationProblem({ redirect_uris: uris })?.description).toMatch(/at most 10/);
     expect(registrationProblem({ redirect_uris: ["https://a.example/" + "x".repeat(600)] })?.description).toMatch(/512/);
     expect(registrationProblem({ redirect_uris: ["https://a.example/cb"], client_name: "x".repeat(121) })).toMatchObject({ code: "invalid_client_metadata" });
+  });
+
+  it("names only the schemes of refused redirect URIs, for the log line", () => {
+    expect(redirectSchemes(["Trae://x/cb", "https://a.example/cb", 7, "no scheme"])).toEqual(["trae", "https", "number", "?"]);
+    expect(redirectSchemes("https://a.example/cb")).toEqual([]);
   });
 });

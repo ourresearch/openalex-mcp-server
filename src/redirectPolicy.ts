@@ -37,7 +37,11 @@ export const MAX_REDIRECT_URI_LENGTH = 512;
 export const MAX_CLIENT_NAME_LENGTH = 120;
 
 const SCHEME_RULE =
-  "redirect URIs must use https, http only on localhost, or a native app's own scheme (MCP authorization spec, RFC 8252)";
+  "redirect URIs must use https, http only on localhost, a reverse-domain app scheme (com.example.app:/callback, " +
+  "RFC 8252 7.1) or a listed native MCP client's scheme (MCP authorization spec)";
+
+/** RFC 8252 7.1 reverse-domain form: two or more dot-separated labels (a scheme like "a." or "a+b.c" is not one). */
+const REVERSE_DOMAIN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)+$/;
 
 /** Why this redirect URI may not receive an authorization code, or null when it may. */
 export function redirectUriProblem(uri: unknown): string | null {
@@ -58,11 +62,18 @@ export function redirectUriProblem(uri: unknown): string | null {
   if (u.username || u.password) return "redirect URI must not contain a user name or password";
   if (u.protocol === "https:") return null;
   if (u.protocol === "http:") return LOOPBACK_HOSTS.has(u.hostname) ? null : SCHEME_RULE;
-  const reverseDomain = u.protocol.slice(0, -1).includes(".");
+  const reverseDomain = REVERSE_DOMAIN.test(u.protocol.slice(0, -1));
   if (!reverseDomain && !KNOWN_APP_SCHEMES.has(u.protocol)) return SCHEME_RULE;
   // The raw text after the first ":" is what the app (or a browser it hands off to) receives.
   if (WRAPPED_URL.test(uri.slice(uri.indexOf(":") + 1))) return "redirect URI must not wrap another URL";
   return null;
+}
+
+/** The schemes of a registration's redirect URIs, for the refusal log line (never the whole URI). */
+export function redirectSchemes(uris: unknown): string[] {
+  if (!Array.isArray(uris)) return [];
+  return uris.slice(0, MAX_REDIRECT_URIS).map((u) =>
+    typeof u === "string" ? (/^([a-z][a-z0-9+.-]{0,40}):/i.exec(u)?.[1]?.toLowerCase() ?? "?") : typeof u);
 }
 
 export interface RegistrationProblem {

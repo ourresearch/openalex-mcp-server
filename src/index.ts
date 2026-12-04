@@ -19,7 +19,7 @@ import {
   grantIdOf, keyLabel,
 } from "./auth";
 import { ICON_PNG_BASE64 } from "./icon";
-import { redirectUriProblem, registrationProblem } from "./redirectPolicy";
+import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
 import { reportError, withErrorReporting, type SentryEnv } from "./sentry";
 
 export interface Env extends AuthEnv, SentryEnv {
@@ -295,7 +295,12 @@ function providerFor(env: Env): OAuthProvider<Env> {
     // allows, with caps on list size and lengths (#2323).
     clientRegistrationCallback: ({ clientMetadata }) => {
       const problem = registrationProblem(clientMetadata);
-      return problem ? { ...problem, status: 400 } : undefined;
+      if (!problem) return undefined;
+      // One line per refusal (to Better Stack), so a real app whose scheme isn't listed yet shows up (#2323).
+      console.log(JSON.stringify({ event: "oauth_register_refused", code: problem.code,
+        schemes: redirectSchemes(clientMetadata.redirect_uris),
+        client_name: typeof clientMetadata.client_name === "string" ? clientMetadata.client_name.slice(0, 60) : null }));
+      return { ...problem, status: 400 };
     },
     scopesSupported: [SCOPE],
     resourceMetadata: {
