@@ -75,7 +75,31 @@ describe("redirectUriProblem", () => {
       "com.example.app:https://attacker.example/cb",
       "com.example.app:javascript:alert(1)",
       "com.example.app:///http://attacker.example/cb",
+      // opaque wrappers the fixed list doesn't name, and an authority that isn't host[:port] (#2323 step 3)
+      "com.example.app:view-source:http://attacker.example/cb",
+      "com.example.app:/view-source:http://attacker.example/cb",
+      "com.example.app:x-callback:attacker",
     ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL/);
+    // An authority that isn't host[:port]: the URL parser or the user-info rule may refuse it first.
+    for (const uri of [
+      "cursor://view-source:http://attacker.example/cb",
+      "cursor://anysphere.cursor-mcp:x/oauth/callback",
+      "cursor://user@anysphere.cursor-mcp/oauth/callback",
+      "cursor://:@anysphere.cursor-mcp/oauth/callback",
+    ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL|not a valid URL|user name/);
+  });
+
+  it("still allows app links with a host and a numeric port, or a plain path (#2323 step 3)", () => {
+    for (const uri of [
+      "com.example.app://localhost:8080/cb",
+      "com.example.app://localhost:8080?x=1",
+      "com.example.app://[::1]:8080/cb",
+      "com.example.app://",
+      "com.example.app:/oauth2redirect",
+      "com.example.app:oauth2redirect",
+      "com.googleusercontent.apps.123-abc:/oauth2redirect",
+      "workbuddy://workbuddy/mcp/custom-mcp%3Aopenalex/oauth/callback",
+    ]) expect(redirectUriProblem(uri), uri).toBeNull();
   });
 
   it("refuses non-strings, backslashes and over-long URIs on every path", () => {

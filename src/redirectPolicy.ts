@@ -32,6 +32,21 @@ const KNOWN_APP_SCHEMES = new Set([
 /** A URL wrapped inside a private-use URI: "<scheme>:http://..." or "<scheme>://https://...". */
 const WRAPPED_URL = /^\/*(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|vbscript|data|file|blob|about|ftp|wss?):)/i;
 
+/** An app link's authority: a host (or bracketed IP literal) and, optionally, a port of digits. No user info. */
+const APP_AUTHORITY = /^(?:\[[0-9a-f:.]+\]|[^:@[\]]*)(?::\d+)?$/i;
+
+/**
+ * Does the text after a private-use scheme carry another URI? The fixed list in WRAPPED_URL misses opaque wrappers
+ * it doesn't name (com.example.app:view-source:http://...), so the rule is structural (#2323 step 3):
+ * - "//authority/...": the authority may hold only a host and a numeric port (cursor://anysphere.cursor-mcp/...);
+ * - anything else: it may not start, after any slashes, with "<scheme>:".
+ */
+function wrapsAnotherUri(rest: string): boolean {
+  if (WRAPPED_URL.test(rest)) return true;
+  if (rest.startsWith("//")) return !APP_AUTHORITY.test(rest.slice(2).split(/[/?]/, 1)[0]);
+  return /^\/*[a-z][a-z0-9+.-]*:/i.test(rest);
+}
+
 export const MAX_REDIRECT_URIS = 10;
 export const MAX_REDIRECT_URI_LENGTH = 512;
 export const MAX_CLIENT_NAME_LENGTH = 120;
@@ -65,7 +80,7 @@ export function redirectUriProblem(uri: unknown): string | null {
   const reverseDomain = REVERSE_DOMAIN.test(u.protocol.slice(0, -1));
   if (!reverseDomain && !KNOWN_APP_SCHEMES.has(u.protocol)) return SCHEME_RULE;
   // The raw text after the first ":" is what the app (or a browser it hands off to) receives.
-  if (WRAPPED_URL.test(uri.slice(uri.indexOf(":") + 1))) return "redirect URI must not wrap another URL";
+  if (wrapsAnotherUri(uri.slice(uri.indexOf(":") + 1))) return "redirect URI must not wrap another URL";
   return null;
 }
 
