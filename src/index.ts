@@ -15,11 +15,11 @@ import { OpenAlexClient } from "./openalex";
 import { UsersApiClient } from "./users";
 import { jevJudge } from "./sameWork";
 import {
-  type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, consentUrl, exchangeCode, ExchangeError,
+  type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, randomId, consentUrl, exchangeCode, ExchangeError,
   grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
 import { consentInfo, destinationKind } from "./consentInfo";
-import { cameFromConsentPage } from "./callbackGuard";
+import { cameFromOpenAlexSite, confirmCookie, confirmedHere } from "./callbackGuard";
 import { registerRateLimited, type RegisterLimitEnv } from "./registerLimit";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
@@ -177,10 +177,16 @@ publicApp.get("/oauth/callback", async (c) => {
   // own callback and a loopback app gain an attacker nothing, so those act from any browser.
   const kind = destinationKind(parked.request.redirectUri);
   if (!redirectUriProblem(parked.request.redirectUri) && (kind === "web" || kind === "app")
-      && !cameFromConsentPage(c.req.raw, env.OPENALEX_WEB_BASE)) {
-    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind,
+      && !cameFromOpenAlexSite(c.req.raw, env.OPENALEX_WEB_BASE) && !confirmedHere(c.req.raw, requestId!, q.get("confirm"))) {
+    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind, confirm: Boolean(q.get("confirm")),
       sec_fetch_site: c.req.header("Sec-Fetch-Site")?.slice(0, 20) ?? null, has_referer: Boolean(c.req.header("Referer")) }));
-    return c.html(confirmPage(new URL(parked.request.redirectUri), c.req.url));
+    // The Continue link carries only what this handler reads, plus a token paired with a cookie for this browser.
+    const token = randomId(18);
+    const next = new URLSearchParams({ request: requestId! });
+    for (const k of ["code", "error"]) if (q.get(k) !== null) next.set(k, q.get(k)!);
+    next.set("confirm", token);
+    c.header("Set-Cookie", confirmCookie(requestId!, token));
+    return c.html(confirmPage(new URL(parked.request.redirectUri), `/oauth/callback?${next}`));
   }
   const pending = await takePending(env, requestId);
   if (!pending) {
@@ -255,14 +261,14 @@ function errorPage(message: string, extra = ""): string {
 }
 
 /**
- * For a callback link that didn't arrive from the consent page: name where it leads and wait for a click on this same
- * link (from this page the browser says same-origin). An app link is named by its scheme and authority.
+ * For a callback link that didn't arrive from OpenAlex's pages: name where it leads and wait for a click on Continue,
+ * which carries the token paired with this browser's cookie. An app link is named by its scheme and any authority.
  */
-function confirmPage(destination: URL, self: string): string {
-  const where = destination.protocol === "https:" || destination.protocol === "http:"
-    ? destination.host : `${destination.protocol}//${destination.host}`;
+function confirmPage(destination: URL, next: string): string {
+  const where = destination.protocol === "https:" || destination.protocol === "http:" ? destination.host
+    : destination.host ? `${destination.protocol}//${destination.host}` : destination.protocol;
   return errorPage(`This sign-in link didn't come straight from the OpenAlex consent page. It continues to ${where}. Continue only if you just pressed Allow or Cancel on the OpenAlex page yourself.`,
-    `<p><a href="${escHtml(self)}" rel="noreferrer">Continue to ${escHtml(where)}</a></p>`);
+    `<p><a href="${escHtml(next)}">Continue to ${escHtml(where)}</a></p>`);
 }
 
 /** An error page with a link back to the app's own https callback (carrying the error and state), named by its host. */

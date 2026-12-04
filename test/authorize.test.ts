@@ -128,6 +128,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
         ["https://attacker.example/cb", {}, "attacker.example"], // no header at all: unproven too
         ["cursor://anysphere.cursor-mcp/oauth/callback", CROSS_SITE, "cursor://anysphere.cursor-mcp"],
         ["https://claude.ai/api/mcp/auth_callback/x", CROSS_SITE, "claude.ai"], // a look-alike of a vendor callback is a web host
+        ["com.example.app:/oauth2redirect", CROSS_SITE, "com.example.app:"], // an app link with no authority
       ] as const) {
         for (const query of ["code=signed-by-someone-else", "error=access_denied"]) {
           const kv = parked(redirectUri);
@@ -140,7 +141,9 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
           const html = await res.text();
           expect(html).toContain("didn't come straight from the OpenAlex consent page");
           expect(html).toContain(`Continue to ${named}`);
-          expect(html).toContain(`href="https://mcp.example.test/oauth/callback?request=${id}&amp;${query}"`);
+          const token = /&amp;confirm=([\w-]+)"/.exec(html)?.[1];
+          expect(html).toContain(`href="/oauth/callback?request=${id}&amp;${query}&amp;confirm=${token}"`);
+          expect(res.headers.get("set-cookie")).toBe(`__Host-oxmcp_confirm=${id}.${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`);
           expect(kv.size).toBe(1); // unused: the person's click on Continue can still finish a real sign-in
         }
       }
@@ -150,7 +153,30 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     }
   });
 
-  it("acts on the Continue click (same-origin) like on the consent page's own navigation", async () => {
+  it("acts on the Continue click in any browser: the token must match this browser's cookie for this request", async () => {
+    const kv = parked("https://attacker.example/cb");
+    const page = await callback(kv, "error=access_denied", CROSS_SITE);
+    const cookie = page.headers.get("set-cookie")!.split(";")[0];
+    const token = /&amp;confirm=([\w-]+)"/.exec(await page.text())![1];
+    // A token without the cookie (someone else's Continue link), a wrong token, or a cookie for another request: asked again.
+    for (const [query, headers] of [
+      [`error=access_denied&confirm=${token}`, {}],
+      [`error=access_denied&confirm=${token}x`, { Cookie: cookie }],
+      [`error=access_denied&confirm=${token}`, { Cookie: `__Host-oxmcp_confirm=${"d".repeat(43)}.${token}` }],
+      [`error=access_denied&confirm=${token}`, { Cookie: `oxmcp_confirm=${id}.${token}` }],
+    ] as const) {
+      const res = await callback(kv, query, headers as any);
+      expect(await res.text(), query).toContain("Continue to attacker.example");
+      expect(kv.size).toBe(1);
+    }
+    // The click itself, with no Sec-Fetch-Site or Referer at all (an old browser): acts.
+    const res = await callback(kv, `error=access_denied&confirm=${token}`, { Cookie: `other=1; ${cookie}` });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Return to attacker.example");
+    expect(kv.size).toBe(0);
+  });
+
+  it("acts on a same-origin click like on the consent page's own navigation", async () => {
     const kv = parked("https://attacker.example/cb");
     const res = await callback(kv, "error=access_denied", { "Sec-Fetch-Site": "same-origin" });
     expect(res.status).toBe(200);
