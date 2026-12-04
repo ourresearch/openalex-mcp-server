@@ -159,13 +159,24 @@ publicApp.get("/oauth/request/:id", async (c) => {
 });
 
 /** The consent page sends the browser back here with either a signed code or an error. */
-publicApp.get("/oauth/callback", async (c) => {
-  const env = c.env;
-  const q = new URL(c.req.url).searchParams;
+publicApp.get("/oauth/callback", (c) => oauthCallback(c, new URL(c.req.url).searchParams, false));
+
+/** The Continue button on the confirm page posts here, with the token paired with this browser's cookie. */
+publicApp.post("/oauth/callback", async (c) => {
+  const form = await c.req.parseBody();
+  const q = new URLSearchParams();
+  for (const k of ["request", "code", "error", "confirm"]) if (typeof form[k] === "string") q.set(k, form[k] as string);
+  return oauthCallback(c, q, true);
+});
+
+async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolean) {
+  const env = c.env as Env;
   c.header("Cache-Control", "no-store");
-  // Its pages are never framed: a framed Continue link could be clicked by a trick (#2323 step 3).
+  // Its pages are never framed (a framed Continue button could be pressed by a trick) and never send the code on
+  // in a Referer (#2323 step 3).
   c.header("X-Frame-Options", "DENY");
   c.header("Content-Security-Policy", "frame-ancestors 'none'");
+  c.header("Referrer-Policy", "no-referrer");
   const requestId = q.get("request");
   const parked = await peekPending(env, requestId);
   if (!parked) {
@@ -177,16 +188,20 @@ publicApp.get("/oauth/callback", async (c) => {
   // own callback and a loopback app gain an attacker nothing, so those act from any browser.
   const kind = destinationKind(parked.request.redirectUri);
   if (!redirectUriProblem(parked.request.redirectUri) && (kind === "web" || kind === "app")
-      && !cameFromOpenAlexSite(c.req.raw, env.OPENALEX_WEB_BASE) && !confirmedHere(c.req.raw, requestId!, q.get("confirm"))) {
-    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind, confirm: Boolean(q.get("confirm")),
+      && !cameFromOpenAlexSite(c.req.raw, env.OPENALEX_WEB_BASE)
+      && !(pressedContinue && confirmedHere(c.req.raw, requestId!, q.get("confirm")))) {
+    console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind, pressed_continue: pressedContinue,
       sec_fetch_site: c.req.header("Sec-Fetch-Site")?.slice(0, 20) ?? null, has_referer: Boolean(c.req.header("Referer")) }));
-    // The Continue link carries only what this handler reads, plus a token paired with a cookie for this browser.
+    if (pressedContinue) {
+      // A press that proves nothing: a browser that keeps no cookies and sends neither header, or a form posted from
+      // elsewhere. Say so once instead of showing Continue again; the request stays unused until it expires.
+      return c.html(errorPage("Your browser didn't send back what this page needs to continue (it may block cookies for mcp.openalex.org). Go back to your app and connect again, or use another browser."), 400);
+    }
     const token = randomId(18);
-    const next = new URLSearchParams({ request: requestId! });
-    for (const k of ["code", "error"]) if (q.get(k) !== null) next.set(k, q.get(k)!);
-    next.set("confirm", token);
     c.header("Set-Cookie", confirmCookie(requestId!, token));
-    return c.html(confirmPage(new URL(parked.request.redirectUri), `/oauth/callback?${next}`));
+    const fields: [string, string][] = [["request", requestId!], ["confirm", token]];
+    for (const k of ["code", "error"]) if (q.get(k) !== null) fields.push([k, q.get(k)!]);
+    return c.html(confirmPage(new URL(parked.request.redirectUri), fields));
   }
   const pending = await takePending(env, requestId);
   if (!pending) {
@@ -249,7 +264,7 @@ publicApp.get("/oauth/callback", async (c) => {
   });
   if (keep) c.executionCtx.waitUntil(keep());
   return c.redirect(redirectTo, 302);
-});
+}
 
 publicApp.notFound((c) => c.json({ error: "Not found. The MCP endpoint is /mcp.", docs: DOCS_URL }, 404));
 
@@ -261,14 +276,16 @@ function errorPage(message: string, extra = ""): string {
 }
 
 /**
- * For a callback link that didn't arrive from OpenAlex's pages: name where it leads and wait for a click on Continue,
- * which carries the token paired with this browser's cookie. An app link is named by its scheme and any authority.
+ * For a callback link that didn't arrive from OpenAlex's pages: name where it leads and wait for a press on Continue,
+ * a form post (never a link a preview or prefetch could follow) carrying the token paired with this browser's cookie.
+ * An app link is named by its scheme and any authority.
  */
-function confirmPage(destination: URL, next: string): string {
+function confirmPage(destination: URL, fields: [string, string][]): string {
   const where = destination.protocol === "https:" || destination.protocol === "http:" ? destination.host
     : destination.host ? `${destination.protocol}//${destination.host}` : destination.protocol;
+  const inputs = fields.map(([k, v]) => `<input type="hidden" name="${escHtml(k)}" value="${escHtml(v)}">`).join("");
   return errorPage(`This sign-in link didn't come straight from the OpenAlex consent page. It continues to ${where}. Continue only if you just pressed Allow or Cancel on the OpenAlex page yourself.`,
-    `<p><a href="${escHtml(next)}">Continue to ${escHtml(where)}</a></p>`);
+    `<form method="post" action="/oauth/callback">${inputs}<button type="submit">Continue to ${escHtml(where)}</button></form>`);
 }
 
 /** An error page with a link back to the app's own https callback (carrying the error and state), named by its host. */

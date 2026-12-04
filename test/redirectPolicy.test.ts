@@ -17,6 +17,13 @@ describe("redirectUriProblem", () => {
     ]) expect(redirectUriProblem(uri), uri).toBeNull();
   });
 
+  it("refuses a redirect URI on OpenAlex's own site, which could chain one sign-in into another (#2323 step 3)", () => {
+    for (const uri of ["https://mcp.openalex.org/oauth/callback?request=x&error=access_denied", "https://openalex.org/cb", "https://OPENALEX.ORG./cb", "https://a.b.openalex.org/cb"]) {
+      expect(redirectUriProblem(uri), uri).toMatch(/OpenAlex itself/);
+    }
+    for (const uri of ["https://notopenalex.org/cb", "https://openalex.org.example/cb"]) expect(redirectUriProblem(uri), uri).toBeNull();
+  });
+
   it("refuses plain http to any other host", () => {
     for (const uri of [
       "http://attacker.example/cb",
