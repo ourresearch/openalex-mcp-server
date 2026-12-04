@@ -11,9 +11,9 @@
  * - `Sec-Fetch-Site: same-origin` or `same-site`; a link followed from mail, chat or another site says `none` or
  *   `cross-site`, and a page can't set this header. Same-site means any openalex.org origin, not only the consent
  *   page: skipping the confirm page that way would need a link to a live callback (10 minutes) placed on an
- *   openalex.org page. No redirect URI may point at OpenAlex itself (redirectPolicy.ts), nor at the origin this
+ *   openalex.org page. No redirect URI may point at OpenAlex itself (redirectPolicy.ts), nor at the host this
  *   Worker answers on (checked at the callback, so a staging host is covered too), so one sign-in can't chain into
- *   another through our own redirects;
+ *   another through our own redirects. Off openalex.org only same-origin counts (see below);
  * - or a `Referer` on the consent page's origin (the staging Worker on workers.dev is another site) or on this
  *   Worker's own origin (a browser without Fetch Metadata pressing Continue on our confirm page).
  * Anything else, a missing header included, is unproven: the callback then shows a page that names the destination,
@@ -22,7 +22,11 @@
  */
 export function cameFromOpenAlexSite(request: Request, consentOrigin: string): boolean {
   const site = request.headers.get("Sec-Fetch-Site");
-  if (site === "same-origin" || site === "same-site") return true;
+  if (site === "same-origin") return true;
+  // Same-site counts only where this Worker answers on openalex.org, whose every host redirectPolicy.ts refuses as a
+  // redirect URI. Elsewhere (staging on workers.dev) a sibling host or another port could be same-site, and the
+  // consent page is cross-site there anyway: its Referer below proves it.
+  if (site === "same-site" && isOpenAlexHost(new URL(request.url).hostname)) return true;
   const referer = request.headers.get("Referer");
   if (referer) {
     try {
@@ -60,4 +64,20 @@ export function confirmedHere(request: Request, requestId: string, token: string
     if (key === name && rest.join("=") === `${requestId}.${token}`) return true;
   }
   return false;
+}
+
+/** openalex.org or any host under it (a trailing dot ignored). */
+export function isOpenAlexHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  return host === "openalex.org" || host.endsWith(".openalex.org");
+}
+
+/** Does this redirect URI point at the host this Worker answered on (any port)? Such a client could chain sign-ins. */
+export function pointsAtThisHost(redirectUri: string, requestUrl: string): boolean {
+  try {
+    const host = (h: string) => h.toLowerCase().replace(/\.+$/, "");
+    return host(new URL(redirectUri).hostname) === host(new URL(requestUrl).hostname);
+  } catch {
+    return false;
+  }
 }

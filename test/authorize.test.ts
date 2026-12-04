@@ -113,7 +113,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
   const SAME_SITE = { "Sec-Fetch-Site": "same-site" };
   const CROSS_SITE = { "Sec-Fetch-Site": "cross-site" };
   const callback = (kv: Map<string, string>, query: string, headers: Record<string, string> = {}) =>
-    worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${id}&${query}`, { headers }), env(async () => ({}), kv), ctx);
+    worker.fetch(new Request(`https://mcp.openalex.org/oauth/callback?request=${id}&${query}`, { headers }), env(async () => ({}), kv), ctx);
 
   it("asks before acting on a link that didn't come from the consent page, and keeps the request unused", async () => {
     const realFetch = globalThis.fetch;
@@ -156,7 +156,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
   });
 
   const press = (kv: Map<string, string>, fields: Record<string, string>, headers: Record<string, string> = {}) =>
-    worker.fetch(new Request("https://mcp.example.test/oauth/callback", {
+    worker.fetch(new Request("https://mcp.openalex.org/oauth/callback", {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
       body: new URLSearchParams(fields).toString(),
     }), env(async () => ({}), kv), ctx);
@@ -207,19 +207,42 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
       { headers: { "content-type": "application/json" }, body: JSON.stringify({ request: id }) },
       { headers: { "content-type": "application/x-www-form-urlencoded" }, body: `request=${id}&error=${"x".repeat(5000)}` },
     ]) {
-      const res = await worker.fetch(new Request("https://mcp.example.test/oauth/callback", { method: "POST", ...init }), env(async () => ({}), kv), ctx);
+      const res = await worker.fetch(new Request("https://mcp.openalex.org/oauth/callback", { method: "POST", ...init }), env(async () => ({}), kv), ctx);
       expect(res.status, init.headers["content-type"]).toBe(400);
       expect(res.headers.get("x-frame-options")).toBe("DENY");
       expect(kv.size).toBe(1);
     }
   });
 
-  it("never sends the browser back into this Worker's own callback (a chain past the confirm page)", async () => {
-    const kv = parked(`https://mcp.example.test/oauth/callback?request=${"f".repeat(43)}&error=access_denied`);
-    const res = await callback(kv, "error=access_denied", SAME_SITE);
+  it("never sends the browser back to the host it answers on, any port, nor shows a Continue for it", async () => {
+    const staging = "https://mcp-staging.acct.workers.dev";
+    for (const [redirectUri, headers] of [
+      [`${staging}/oauth/callback?request=${"f".repeat(43)}&error=access_denied`, { "Sec-Fetch-Site": "same-origin" }],
+      [`${staging}:8443/oauth/callback?request=${"f".repeat(43)}&error=access_denied`, CROSS_SITE],
+      [`https://MCP-STAGING.acct.workers.dev./cb`, {}],
+    ] as const) {
+      const kv = parked(redirectUri);
+      const res = await worker.fetch(new Request(`${staging}/oauth/callback?request=${id}&error=access_denied`, { headers: headers as any }), env(async () => ({}), kv), ctx);
+      expect(res.status, redirectUri).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).toContain("not valid");
+      expect(kv.size).toBe(0);
+    }
+  });
+
+  it("off openalex.org, counts same-origin but not same-site (a sibling host or port could be same-site)", async () => {
+    const at = (headers: Record<string, string>) => worker.fetch(new Request(`https://mcp-staging.acct.workers.dev/oauth/callback?request=${id}&error=access_denied`, { headers }), env(async () => ({}), parked("cursor://anysphere.cursor-mcp/oauth/callback")), ctx);
+    expect(await (await at(SAME_SITE)).text()).toContain("Continue to cursor://anysphere.cursor-mcp");
+    expect((await at({ "Sec-Fetch-Site": "same-origin" })).status).toBe(302);
+    expect((await at({ "Sec-Fetch-Site": "cross-site", Referer: "https://openalex.org/oauth/consent?request=x" })).status).toBe(302);
+  });
+
+  it("refuses a streamed body over 4 KB that has no Content-Length", async () => {
+    const kv = parked("https://attacker.example/cb");
+    const big = new ReadableStream({ start(ctrl) { for (let n = 0; n < 5; n++) ctrl.enqueue(new TextEncoder().encode("x".repeat(1000))); ctrl.close(); } });
+    const res = await worker.fetch(new Request("https://mcp.openalex.org/oauth/callback", { method: "POST", headers: { "content-type": "Application/X-WWW-Form-Urlencoded" }, body: big, duplex: "half" } as any), env(async () => ({}), kv), ctx);
     expect(res.status).toBe(400);
-    expect(res.headers.get("location")).toBeNull();
-    expect(await res.text()).toContain("not valid");
+    expect(kv.size).toBe(1);
   });
 
   it("keeps one cookie per request, so two confirm pages in two tabs both work", async () => {
@@ -227,7 +250,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     const kv = parked("https://attacker.example/cb");
     kv.set(`pending:${other}`, kv.get(`pending:${id}`)!);
     const a = await callback(kv, "error=access_denied", CROSS_SITE);
-    const b = await worker.fetch(new Request(`https://mcp.example.test/oauth/callback?request=${other}&error=access_denied`, { headers: CROSS_SITE }), env(async () => ({}), kv), ctx);
+    const b = await worker.fetch(new Request(`https://mcp.openalex.org/oauth/callback?request=${other}&error=access_denied`, { headers: CROSS_SITE }), env(async () => ({}), kv), ctx);
     const [ca, cb] = [a, b].map((r) => r.headers.get("set-cookie")!.split(";")[0]);
     expect(ca.split("=")[0]).not.toBe(cb.split("=")[0]);
     const ta = /name="confirm" value="([\w-]+)"/.exec(await a.text())![1];
@@ -237,7 +260,7 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
 
   it("counts a Referer from this Worker's own pages like same-origin", async () => {
     const kv = parked("cursor://anysphere.cursor-mcp/oauth/callback");
-    const res = await callback(kv, "error=access_denied", { Referer: "https://mcp.example.test/oauth/callback" });
+    const res = await callback(kv, "error=access_denied", { Referer: "https://mcp.openalex.org/oauth/callback" });
     expect(res.status).toBe(302);
   });
 

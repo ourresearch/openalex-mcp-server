@@ -19,7 +19,7 @@ import {
   grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
 import { consentInfo, destinationKind } from "./consentInfo";
-import { cameFromOpenAlexSite, clearConfirmCookie, confirmCookie, confirmedHere } from "./callbackGuard";
+import { cameFromOpenAlexSite, clearConfirmCookie, confirmCookie, confirmedHere, pointsAtThisHost } from "./callbackGuard";
 import { registerRateLimited, type RegisterLimitEnv } from "./registerLimit";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
@@ -167,17 +167,40 @@ publicApp.get("/oauth/callback", (c) => oauthCallback(c, new URL(c.req.url).sear
  */
 publicApp.post("/oauth/callback", async (c) => {
   callbackHeaders(c);
-  const type = c.req.header("Content-Type") ?? "";
-  if (!type.startsWith("application/x-www-form-urlencoded") || Number(c.req.header("Content-Length") ?? 0) > 4096) {
-    return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
-  }
-  const body = await c.req.text();
-  if (body.length > 4096) return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
+  const type = (c.req.header("Content-Type") ?? "").toLowerCase();
+  const body = type.startsWith("application/x-www-form-urlencoded") ? await readAtMost(c.req.raw, 4096) : null;
+  if (body === null) return c.html(errorPage("This sign-in request is not valid. Go back to your app and connect again."), 400);
   const form = new URLSearchParams(body);
   const q = new URLSearchParams();
   for (const k of ["request", "code", "error", "confirm"]) if (form.get(k) !== null) q.set(k, form.get(k)!);
   return oauthCallback(c, q, true);
 });
+
+/** The request body as text, or null once it passes `limit` bytes (read in chunks, so a big body is never held). */
+async function readAtMost(request: Request, limit: number): Promise<string | null> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
 
 /**
  * Callback pages are never cached or framed (a framed Continue button could be pressed by a trick), and send a
@@ -202,8 +225,14 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
   // would otherwise make mcp.openalex.org bounce whoever follows it to the client's site (#2323 step 3, FL37). For an
   // unproven arrival it names the destination and waits for a click; the request stays unused until then. A vendor's
   // own callback and a loopback app gain an attacker nothing, so those act from any browser.
+  // A redirect URI the rule refuses, or one on the host this Worker answers on (a client that could chain one sign-in
+  // into another as same-origin, past the confirm page): used up and refused, never shown a Continue.
+  if (redirectUriProblem(parked.request.redirectUri) || pointsAtThisHost(parked.request.redirectUri, c.req.url)) {
+    await takePending(env, requestId);
+    return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
+  }
   const kind = destinationKind(parked.request.redirectUri);
-  if (!redirectUriProblem(parked.request.redirectUri) && (kind === "web" || kind === "app")
+  if ((kind === "web" || kind === "app")
       && !cameFromOpenAlexSite(c.req.raw, env.OPENALEX_WEB_BASE)
       && !(pressedContinue && confirmedHere(c.req.raw, requestId!, q.get("confirm")))) {
     console.log(JSON.stringify({ event: "oauth_callback_not_from_consent", kind, pressed_continue: pressedContinue,
@@ -224,14 +253,8 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
     return c.html(errorPage("This sign-in link has expired or was already used. Go back to your app and connect again."), 400);
   }
   if (pressedContinue) c.header("Set-Cookie", clearConfirmCookie(requestId!));
-  // A client sending the browser back to this Worker's own origin could chain one sign-in into another as
-  // same-origin, past the confirm page (redirectPolicy.ts refuses openalex.org; this covers any host we answer on).
-  if (new URL(pending.request.redirectUri, "invalid:/").origin === new URL(c.req.url).origin) {
-    return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
-  }
-  // Same rule as /authorize, at the last step before the code leaves: a request parked before that rule shipped
-  // must not complete either (#2323).
-  if (redirectUriProblem(pending.request.redirectUri)) {
+  // Same rules as above, on the record just taken: a request parked before the rule shipped must not complete (#2323).
+  if (redirectUriProblem(pending.request.redirectUri) || pointsAtThisHost(pending.request.redirectUri, c.req.url)) {
     return c.html(errorPage("This connection request is not valid. Go back to your app and connect again."), 400);
   }
   const back = (error: string, description: string) => {
