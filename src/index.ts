@@ -15,9 +15,10 @@ import { OpenAlexClient } from "./openalex";
 import { UsersApiClient } from "./users";
 import { jevJudge } from "./sameWork";
 import {
-  type AuthEnv, type GrantProps, SCOPE, storePending, takePending, consentUrl, exchangeCode, ExchangeError,
-  grantIdOf, keyLabel,
+  type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, consentUrl, exchangeCode, ExchangeError,
+  grantIdOf, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
+import { consentInfo } from "./consentInfo";
 import { ICON_PNG_BASE64 } from "./icon";
 import { redirectSchemes, redirectUriProblem, registrationProblem } from "./redirectPolicy";
 import { reportError, withErrorReporting, type SentryEnv } from "./sentry";
@@ -125,6 +126,27 @@ publicApp.get("/authorize", async (c) => {
   const id = await storePending(env, request, clientName);
   const callback = new URL("/oauth/callback", c.req.url).toString();
   return c.redirect(consentUrl(env, id, clientName, callback), 302);
+});
+
+/**
+ * What the consent page shows (#2323): where the code goes and whether OpenAlex recognises the client, read from the
+ * parked request, not from the consent link (anyone can edit that). Read-only: /oauth/callback still uses it up.
+ * Only the consent page's own origin may read it from a browser.
+ */
+publicApp.use("/oauth/request/*", cors({
+  origin: (origin, c) => (origin === new URL(c.env.OPENALEX_WEB_BASE).origin ? origin : null),
+  allowMethods: ["GET"],
+  maxAge: 600,
+}));
+publicApp.get("/oauth/request/:id", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const pending = await peekPending(c.env, c.req.param("id"));
+  // A request parked before a redirect rule shipped would be refused at the callback, so it isn't shown either.
+  if (!pending || redirectUriProblem(pending.request.redirectUri)) {
+    return c.json({ error: "not_found", error_description: "This sign-in link has expired or was already used. Go back to your app and connect again." }, 404);
+  }
+  const expiresIn = (pending.createdAt + PENDING_TTL_SECONDS * 1000 - Date.now()) / 1000;
+  return c.json(consentInfo(pending.request, pending.clientName, expiresIn));
 });
 
 /** The consent page sends the browser back here with either a signed code or an error. */

@@ -39,7 +39,7 @@ export interface AuthEnv {
 export const PENDING_TTL_SECONDS = 600;
 export const SCOPE = "openalex:query";
 
-interface Pending {
+export interface Pending {
   request: AuthRequest;
   clientName: string;
   createdAt: number;
@@ -63,17 +63,23 @@ export async function storePending(env: AuthEnv, request: AuthRequest, clientNam
   return id;
 }
 
-/** Load and delete (single use). */
-export async function takePending(env: AuthEnv, id: string | null | undefined): Promise<Pending | null> {
+/** Load without using it up: the consent page reads what it shows from here (#2323). */
+export async function peekPending(env: AuthEnv, id: string | null | undefined): Promise<Pending | null> {
   if (!id || !ID_RE.test(id)) return null;
   const raw = await env.OAUTH_KV.get(pendingKey(id));
   if (!raw) return null;
-  await env.OAUTH_KV.delete(pendingKey(id));
   try {
     return JSON.parse(raw) as Pending;
   } catch {
     return null;
   }
+}
+
+/** Load and delete (single use). */
+export async function takePending(env: AuthEnv, id: string | null | undefined): Promise<Pending | null> {
+  const pending = await peekPending(env, id);
+  if (pending) await env.OAUTH_KV.delete(pendingKey(id!));
+  return pending;
 }
 
 /** Where to send the browser for consent. */

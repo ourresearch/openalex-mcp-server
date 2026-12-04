@@ -136,3 +136,48 @@ describe("registration callback (#2323)", () => {
     expect(callback()({ clientMetadata: { client_name: "Claude Code", redirect_uris: ["http://localhost:33418/callback"] } })).toBeUndefined();
   });
 });
+
+describe("/oauth/request/:id (#2323 step 2)", () => {
+  const id = "b".repeat(43);
+  const parked = (redirectUri: string, clientId = "c1", clientName = "Claude") =>
+    new Map<string, string>([[`pending:${id}`, JSON.stringify({ request: { responseType: "code", clientId, redirectUri, scope: [], state: "s1" }, clientName, createdAt: Date.now() - 60_000 })]]);
+  const get = (kv: Map<string, string>, origin?: string, reqId = id) =>
+    worker.fetch(new Request(`https://mcp.example.test/oauth/request/${reqId}`, { headers: origin ? { Origin: origin } : {} }), env(async () => ({}), kv), ctx);
+
+  it("tells the consent page where the code goes, from the parked request, without using it up", async () => {
+    const kv = parked("https://attacker.example/cb");
+    const res = await get(kv, "https://openalex.org");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://openalex.org");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body: any = await res.json();
+    expect(body).toMatchObject({ client_name: "Claude", verified: false, redirect_kind: "web", redirect_host: "attacker.example" });
+    expect(body.expires_in).toBeGreaterThan(500);
+    expect(body.expires_in).toBeLessThanOrEqual(540);
+    expect(kv.size).toBe(1);
+  });
+
+  it("lets no other site read it from a browser", async () => {
+    const res = await get(parked("https://a.example/cb"), "https://attacker.example");
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("answers 404 for an unknown, malformed or expired request id", async () => {
+    expect((await get(new Map())).status).toBe(404);
+    expect((await get(parked("https://a.example/cb"), undefined, "short")).status).toBe(404);
+  });
+
+  it("answers 404 for a request parked before a redirect rule shipped", async () => {
+    const res = await get(parked("http://attacker.example/cb"));
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("attacker.example");
+  });
+
+  it("is read by the consent page the /authorize redirect names", async () => {
+    const kv = new Map<string, string>();
+    const res = await authorize(env(async () => ({ responseType: "code", clientId: "c1", redirectUri: "https://elsewhere.example/landing", scope: [], state: "s1" }), kv));
+    const reqId = new URL(res.headers.get("location")!).searchParams.get("request")!;
+    const info = await get(kv, "https://openalex.org", reqId);
+    expect(await info.json()).toMatchObject({ client_name: "Some client", redirect_host: "elsewhere.example" });
+  });
+});
