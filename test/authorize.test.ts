@@ -230,6 +230,11 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
     }
   });
 
+  it("still lets a loopback app finish against a Worker run locally", async () => {
+    const res = await worker.fetch(new Request(`http://localhost:8788/oauth/callback?request=${id}&error=access_denied`, { headers: CROSS_SITE }), env(async () => ({}), parked("http://localhost:33418/callback")), ctx);
+    expect(res.status).toBe(302);
+  });
+
   it("off openalex.org, counts same-origin but not same-site (a sibling host or port could be same-site)", async () => {
     const at = (headers: Record<string, string>) => worker.fetch(new Request(`https://mcp-staging.acct.workers.dev/oauth/callback?request=${id}&error=access_denied`, { headers }), env(async () => ({}), parked("cursor://anysphere.cursor-mcp/oauth/callback")), ctx);
     expect(await (await at(SAME_SITE)).text()).toContain("Continue to cursor://anysphere.cursor-mcp");

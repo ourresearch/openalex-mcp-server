@@ -72,11 +72,16 @@ export function isOpenAlexHost(hostname: string): boolean {
   return host === "openalex.org" || host.endsWith(".openalex.org");
 }
 
-/** Does this redirect URI point at the host this Worker answered on (any port)? Such a client could chain sign-ins. */
+/**
+ * Does this redirect URI point at the host this Worker answered on (any port)? Such a client could chain sign-ins.
+ * A Worker run locally (wrangler dev on localhost) shares its host with every loopback app, so it isn't checked there.
+ */
 export function pointsAtThisHost(redirectUri: string, requestUrl: string): boolean {
   try {
     const host = (h: string) => h.toLowerCase().replace(/\.+$/, "");
-    return host(new URL(redirectUri).hostname) === host(new URL(requestUrl).hostname);
+    const self = host(new URL(requestUrl).hostname);
+    if (self === "localhost" || self === "127.0.0.1" || self === "[::1]") return false;
+    return host(new URL(redirectUri).hostname) === self;
   } catch {
     return false;
   }
