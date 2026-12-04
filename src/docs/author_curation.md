@@ -30,7 +30,7 @@ POST https://user.openalex.org/curations
 
 The endpoint accepts a single JSON object or an array of objects.
 
-Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators and organization owners/curators can also submit.
+Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators can curate any profile. Organization owners and curators can curate only a profile they have claimed themselves.
 
 ### Claim a work
 
@@ -134,7 +134,7 @@ Three things to know about the `value`:
 - **The check digit is verified at submission.** An ORCID carries an ISO 7064 mod-11-2 check character (the last character, which may be `X`). A transposed or mistyped ORCID fails that check and the item is rejected with a `400` rather than being accepted and quietly applied to the wrong profile.
 - **`property` is the flat `orcid`**, not `ids.orcid` — ORCID is a top-level author property despite appearing under the `ids` display category.
 
-Like the other author-profile curations, this one is available to the owner of a claimed profile (and to site curators and organization owners/curators). Setting an ORCID does **not** trigger any automatic merging of profiles that share it.
+Like the other author-profile curations, this one is available to the owner of a claimed profile (and to site curators). Setting an ORCID does **not** trigger any automatic merging of profiles that share it.
 
 Setting or removing the primary ORCID also updates [`observed_orcids`](/data/authors/#observed_orcids): the ORCID appears in or drops out of that list right along with `orcid`. The list itself isn't directly curatable; it otherwise reflects only what the profile's works carry.
 
