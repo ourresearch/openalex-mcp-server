@@ -143,6 +143,9 @@ publicApp.get("/oauth/request/:id", async (c) => {
   const pending = await peekPending(c.env, c.req.param("id"));
   // A request parked before a redirect rule shipped would be refused at the callback, so it isn't shown either.
   if (!pending || redirectUriProblem(pending.request.redirectUri)) {
+    // One line per miss: KV is eventually consistent across locations, so a burst of these right after /authorize
+    // would mean the page reads before the record arrives (then the record belongs in a Durable Object).
+    console.log(JSON.stringify({ event: "oauth_request_info_miss", reason: pending ? "redirect_rule" : "not_found" }));
     return c.json({ error: "not_found", error_description: "This sign-in link has expired or was already used. Go back to your app and connect again." }, 404);
   }
   const expiresIn = (pending.createdAt + PENDING_TTL_SECONDS * 1000 - Date.now()) / 1000;
