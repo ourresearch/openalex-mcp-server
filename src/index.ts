@@ -297,9 +297,9 @@ function providerFor(env: Env): OAuthProvider<Env> {
       const problem = registrationProblem(clientMetadata);
       if (!problem) return undefined;
       // One line per refusal (to Better Stack), so a real app whose scheme isn't listed yet shows up (#2323).
-      console.log(JSON.stringify({ event: "oauth_register_refused", code: problem.code,
-        schemes: redirectSchemes(clientMetadata.redirect_uris),
-        client_name: typeof clientMetadata.client_name === "string" ? clientMetadata.client_name.slice(0, 60) : null }));
+      console.log(JSON.stringify({ event: "oauth_register_refused", code: problem.code, reason: problem.description,
+        schemes: redirectSchemes(clientMetadata?.redirect_uris),
+        client_name: typeof clientMetadata?.client_name === "string" ? clientMetadata.client_name.slice(0, 60) : null }));
       return { ...problem, status: 400 };
     },
     scopesSupported: [SCOPE],
