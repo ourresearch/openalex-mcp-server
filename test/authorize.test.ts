@@ -135,6 +135,8 @@ describe("/oauth/callback acts only for a browser the consent page sent (#2323 s
           expect(res.status, `${redirectUri} ${query}`).toBe(200);
           expect(res.headers.get("location")).toBeNull();
           expect(res.headers.get("cache-control")).toBe("no-store");
+          expect(res.headers.get("x-frame-options")).toBe("DENY");
+          expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
           const html = await res.text();
           expect(html).toContain("didn't come straight from the OpenAlex consent page");
           expect(html).toContain(`Continue to ${named}`);

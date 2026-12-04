@@ -163,6 +163,9 @@ publicApp.get("/oauth/callback", async (c) => {
   const env = c.env;
   const q = new URL(c.req.url).searchParams;
   c.header("Cache-Control", "no-store");
+  // Its pages are never framed: a framed Continue link could be clicked by a trick (#2323 step 3).
+  c.header("X-Frame-Options", "DENY");
+  c.header("Content-Security-Policy", "frame-ancestors 'none'");
   const requestId = q.get("request");
   const parked = await peekPending(env, requestId);
   if (!parked) {
