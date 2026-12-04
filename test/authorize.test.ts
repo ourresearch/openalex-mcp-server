@@ -167,6 +167,11 @@ describe("/oauth/request/:id (#2323 step 2)", () => {
     expect((await get(parked("https://a.example/cb"), undefined, "short")).status).toBe(404);
   });
 
+  it("answers 404 for a request with under a second left", async () => {
+    const kv = new Map<string, string>([[`pending:${id}`, JSON.stringify({ request: { responseType: "code", clientId: "c1", redirectUri: "https://a.example/cb", scope: [], state: "s1" }, clientName: "A", createdAt: Date.now() - 599_500 })]]);
+    expect((await get(kv)).status).toBe(404);
+  });
+
   it("answers 404 for a request past its 10 minutes that KV still serves", async () => {
     const kv = new Map<string, string>([[`pending:${id}`, JSON.stringify({ request: { responseType: "code", clientId: "c1", redirectUri: "https://a.example/cb", scope: [], state: "s1" }, clientName: "A", createdAt: Date.now() - 601_000 })]]);
     expect((await get(kv)).status).toBe(404);

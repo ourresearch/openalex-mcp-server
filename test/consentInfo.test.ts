@@ -31,7 +31,9 @@ describe("consentInfo", () => {
       redirect_kind: "loopback", redirect_host: "localhost:51234", redirect_scheme: null });
     expect(consentInfo(req("c1", "http://[::1]:8080/cb"), "A", 600)).toMatchObject({ redirect_kind: "loopback", redirect_host: "[::1]:8080" });
     expect(consentInfo(req("c1", "cursor://anysphere.cursor-mcp/oauth/callback"), "Cursor", 600))
-      .toMatchObject({ redirect_kind: "app", redirect_scheme: "cursor", redirect_host: null, verified: false });
+      .toMatchObject({ redirect_kind: "app", redirect_scheme: "cursor", redirect_host: "anysphere.cursor-mcp", verified: false });
+    expect(consentInfo(req("c1", "com.example.app:/oauth/cb"), "App", 600))
+      .toMatchObject({ redirect_kind: "app", redirect_scheme: "com.example.app", redirect_host: null });
   });
 
   it("does not verify a look-alike client_id document, and names the host that published it", () => {
@@ -40,17 +42,18 @@ describe("consentInfo", () => {
   });
 
   it("shows look-alike letters in a host as punycode, and keeps a port", () => {
-    expect(consentInfo(req("c1", "https://clаude.ai/cb"), "Claude", 600).redirect_host).toBe("xn--clude-5ve.ai");
+    expect(consentInfo(req("c1", "https://cl\u0430ude.ai/cb"), "Claude", 600).redirect_host).toBe("xn--clude-5ve.ai");
     expect(consentInfo(req("c1", "https://a.example:8443/cb"), "A", 600).redirect_host).toBe("a.example:8443");
   });
 
   it("cleans the self-chosen name: no control or direction characters, no blank name, at most 120 characters", () => {
-    expect(consentInfo(req("c1", "https://a.example/cb"), "Cla‮ude​\n  Code", 600).client_name).toBe("Claude Code");
-    expect(consentInfo(req("c1", "https://a.example/cb"), "   ‏ ", 600).client_name).toBe("An MCP client");
+    expect(consentInfo(req("c1", "https://a.example/cb"), "Cla\u202eude\u200b\n  Code", 600).client_name).toBe("Claude Code");
+    expect(consentInfo(req("c1", "https://a.example/cb"), "   \u200f ", 600).client_name).toBe("An MCP client");
     expect(consentInfo(req("c1", "https://a.example/cb"), "x".repeat(300), 600).client_name).toHaveLength(120);
   });
 
-  it("never reports negative time left", () => {
+  it("reports whole seconds left, never negative", () => {
     expect(consentInfo(req("c1", "https://a.example/cb"), "A", -5).expires_in).toBe(0);
+    expect(consentInfo(req("c1", "https://a.example/cb"), "A", 0.6).expires_in).toBe(0);
   });
 });

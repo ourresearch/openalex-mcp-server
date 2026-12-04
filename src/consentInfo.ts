@@ -37,16 +37,19 @@ export interface ConsentInfo {
   client_id_host: string | null;
   /** Where the code goes: a web host, a loopback address (an app on this computer), or an app by its URI scheme. */
   redirect_kind: "web" | "loopback" | "app";
-  /** For "web" and "loopback": host with port, if any. Punycode, so look-alike letters show as xn--. */
+  /**
+   * The redirect URI's host with port, if it has one. Punycode, so look-alike letters show as xn--. For "app" it is the
+   * app link's authority (cursor://anysphere.cursor-mcp/...), which the app reads, not a network destination.
+   */
   redirect_host: string | null;
-  /** For "app": the URI scheme without the colon (e.g. "cursor"). Its authority, if any, is not a network host. */
+  /** For "app": the URI scheme without the colon (e.g. "cursor"). */
   redirect_scheme: string | null;
   /** Seconds left before this request expires. */
   expires_in: number;
 }
 
 /** Control and bidirectional-formatting characters, which can hide or reorder the text around a name. */
-const UNSAFE_NAME_CHARS = /[\x00-\x1f\x7f-\x9f​-‏‪-‮⁠-⁯﻿]/g;
+const UNSAFE_NAME_CHARS = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 
 function cleanName(name: string): string {
   const clean = name.replace(UNSAFE_NAME_CHARS, "").replace(/\s+/g, " ").trim().slice(0, 120);
@@ -75,8 +78,8 @@ export function consentInfo(request: AuthRequest, selfChosenName: string, expire
     registration: clientIdHost ? "cimd" : "dcr",
     client_id_host: clientIdHost,
     redirect_kind,
-    redirect_host: isWeb ? u.host : null,
+    redirect_host: u.host || null,
     redirect_scheme: isWeb ? null : u.protocol.slice(0, -1),
-    expires_in: Math.max(0, Math.round(expiresIn)),
+    expires_in: Math.max(0, Math.floor(expiresIn)),
   };
 }
