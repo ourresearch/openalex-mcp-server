@@ -35,6 +35,44 @@ describe("redirectUriProblem", () => {
     }
   });
 
+  it("allows only reverse-domain or known native-client private-use schemes", () => {
+    for (const uri of [
+      "com.example.app:/oauth2redirect",
+      "com.example.app://localhost:8080/cb",
+      "vscode-insiders://vscode.github-authentication/did-authenticate",
+      "windsurf://codeium.windsurf/oauth/callback",
+      "zed://oauth/callback",
+      "Cursor://anysphere.cursor-mcp/oauth/callback",
+    ]) expect(redirectUriProblem(uri), uri).toBeNull();
+    for (const uri of [
+      "microsoft-edge:http://attacker.example/cb",
+      "microsoft-edge:https://attacker.example/cb",
+      "googlechrome://attacker.example/cb",
+      "x-safari-https://attacker.example/cb",
+      "firefox:http://attacker.example/cb",
+      "ldap://attacker.example/cb",
+      "intent://attacker.example/cb",
+      "myapp://cb",
+    ]) expect(redirectUriProblem(uri), uri).toMatch(/https/);
+  });
+
+  it("refuses a private-use URI that wraps another URL", () => {
+    for (const uri of [
+      "cursor:http://attacker.example/cb",
+      "cursor://https://attacker.example/cb",
+      "com.example.app:https://attacker.example/cb",
+      "com.example.app:javascript:alert(1)",
+      "com.example.app:///http://attacker.example/cb",
+    ]) expect(redirectUriProblem(uri), uri).toMatch(/wrap another URL/);
+  });
+
+  it("refuses non-strings, backslashes and over-long URIs on every path", () => {
+    expect(redirectUriProblem(42)).toMatch(/string/);
+    expect(redirectUriProblem(undefined)).toMatch(/string/);
+    expect(redirectUriProblem("https://a.example\\@attacker.example/cb")).toMatch(/backslash/);
+    expect(redirectUriProblem("https://a.example/" + "x".repeat(600))).toMatch(/512/);
+  });
+
   it("refuses whitespace and control characters the URL parser would silently drop", () => {
     for (const uri of ["java\tscript:alert(1)", "http://local\thost.attacker.example/cb", " https://a.example/cb", "https://a.example/cb\n"]) {
       expect(redirectUriProblem(uri), JSON.stringify(uri)).toMatch(/control characters/);

@@ -3,11 +3,15 @@
  *
  * Registration is open (DCR, by design) and CIMD clients name their own URIs, so the redirect URI is the one thing
  * that decides where an authorization code goes. The MCP authorization spec (2025-11-25, Communication Security):
- * "All redirect URIs MUST be either localhost or use HTTPS." So a plain-http URI is refused unless its host is a
- * loopback address (native apps such as Claude Code listen on http://localhost:<port>/callback, RFC 8252 7.3), and
- * so is every other network or browser-internal scheme (ftp:, ws:, javascript:, data:, ...).
- * Private-use app schemes (cursor://..., RFC 8252 7.1) stay allowed: they open a native app on the user's own device,
- * and native MCP clients use them.
+ * "All redirect URIs MUST be either localhost or use HTTPS." So the rule is an allowlist:
+ * - https: to any host;
+ * - http: only to a loopback host (native apps such as Claude Code listen on http://localhost:<port>/callback,
+ *   RFC 8252 7.3);
+ * - a private-use app scheme (RFC 8252 7.1) only when it has the reverse-domain form the RFC asks for (the scheme
+ *   contains a ".", e.g. com.example.app:/cb), or is a known native MCP client's own scheme (KNOWN_APP_SCHEMES).
+ * Everything else is refused: other network or browser-internal schemes (ftp:, javascript:, data:, ...) and the
+ * browser-launch schemes that wrap a web URL (microsoft-edge:http://attacker.example/cb opens a plain-http page in a
+ * browser). A private-use URI that wraps another URL is refused too.
  *
  * The same rule runs at registration, at /authorize (clients registered before the rule, and CIMD documents, which
  * skip registration) and again just before the final redirect (requests parked before a deploy).
@@ -15,20 +19,31 @@
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** Schemes that reach the network or the browser itself rather than a native app: only https (and loopback http) pass. */
-const REFUSED_SCHEMES = new Set([
-  "http:", "ftp:", "ws:", "wss:", "file:", "gopher:",
-  "javascript:", "vbscript:", "data:", "blob:", "about:", "mailto:", "filesystem:", "view-source:",
-]);
+/**
+ * Private-use schemes of native MCP clients that don't use the reverse-domain form. Add one only for a real client
+ * (the production OAUTH_KV census in #2323's step file is the source).
+ */
+const KNOWN_APP_SCHEMES = new Set(["cursor:", "vscode:", "vscode-insiders:", "windsurf:", "zed:"]);
+
+/** A URL wrapped inside a private-use URI: "<scheme>:http://..." or "<scheme>://https://...". */
+const WRAPPED_URL = /^\/*(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|vbscript|data|file|blob|about|ftp|wss?):)/i;
 
 export const MAX_REDIRECT_URIS = 10;
 export const MAX_REDIRECT_URI_LENGTH = 512;
 export const MAX_CLIENT_NAME_LENGTH = 120;
 
+const SCHEME_RULE =
+  "redirect URIs must use https, http only on localhost, or a native app's own scheme (MCP authorization spec, RFC 8252)";
+
 /** Why this redirect URI may not receive an authorization code, or null when it may. */
-export function redirectUriProblem(uri: string): string | null {
+export function redirectUriProblem(uri: unknown): string | null {
+  if (typeof uri !== "string") return "redirect URI must be a string";
+  // Checked here, not only at registration, so CIMD documents and /authorize get the same cap.
+  if (uri.length > MAX_REDIRECT_URI_LENGTH) return `redirect URIs must be at most ${MAX_REDIRECT_URI_LENGTH} characters`;
   // WHATWG URL parsing silently drops tabs and newlines ("java\tscript:" parses as javascript:), so refuse them first.
   if (/[\s\x00-\x1f\x7f-\x9f]/.test(uri)) return "redirect URI must not contain spaces or control characters";
+  // The URL parser reads "\" as "/" in http(s) URLs, so a host check and a browser could disagree on the host.
+  if (uri.includes("\\")) return "redirect URI must not contain a backslash";
   if (uri.includes("#")) return "redirect URI must not contain a fragment (RFC 6749 3.1.2)";
   let u: URL;
   try {
@@ -38,10 +53,11 @@ export function redirectUriProblem(uri: string): string | null {
   }
   if (u.username || u.password) return "redirect URI must not contain a user name or password";
   if (u.protocol === "https:") return null;
-  if (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname)) return null;
-  if (REFUSED_SCHEMES.has(u.protocol)) {
-    return "redirect URIs must use https, or http only on localhost (MCP authorization spec)";
-  }
+  if (u.protocol === "http:") return LOOPBACK_HOSTS.has(u.hostname) ? null : SCHEME_RULE;
+  const reverseDomain = u.protocol.slice(0, -1).includes(".");
+  if (!reverseDomain && !KNOWN_APP_SCHEMES.has(u.protocol)) return SCHEME_RULE;
+  // The raw text after the first ":" is what the app (or a browser it hands off to) receives.
+  if (WRAPPED_URL.test(uri.slice(uri.indexOf(":") + 1))) return "redirect URI must not wrap another URL";
   return null;
 }
 
@@ -61,9 +77,6 @@ export function registrationProblem(meta: Record<string, unknown>): Registration
   }
   for (const uri of uris) {
     if (typeof uri !== "string") return { code: "invalid_redirect_uri", description: "redirect_uris must be strings" };
-    if (uri.length > MAX_REDIRECT_URI_LENGTH) {
-      return { code: "invalid_redirect_uri", description: `redirect URIs must be at most ${MAX_REDIRECT_URI_LENGTH} characters` };
-    }
     const problem = redirectUriProblem(uri);
     if (problem) return { code: "invalid_redirect_uri", description: problem };
   }

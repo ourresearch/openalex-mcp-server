@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll } from "vitest";
 
 // oxjob #1762: /authorize must never auto-redirect an error to a redirect URI the client registered itself (open DCR
 // or CIMD). The OAuth library imports cloudflare:workers, so it is faked: its provider hands every request to the
@@ -77,7 +77,7 @@ describe("/authorize errors", () => {
   });
 
   it("refuse other network and browser schemes, fragments and user info (#2323)", async () => {
-    for (const redirectUri of ["ftp://attacker.example/cb", "ws://attacker.example/cb", "https://attacker.example/cb#x", "https://user@attacker.example/cb", "java\tscript:alert(1)"]) {
+    for (const redirectUri of ["ftp://attacker.example/cb", "ws://attacker.example/cb", "https://attacker.example/cb#x", "https://user@attacker.example/cb", "java\tscript:alert(1)", "microsoft-edge:http://attacker.example/cb", "ldap://attacker.example/cb", "https://a.example/" + "x".repeat(600)]) {
       const kv = new Map<string, string>();
       const res = await authorize(env(async () => ({ responseType: "code", clientId: "c1", redirectUri, scope: [], state: "s1" }), kv));
       expect(res.status, redirectUri).toBe(400);
@@ -111,9 +111,21 @@ describe("registration callback (#2323)", () => {
   // it on undefined (workers-oauth-provider 0.10.3, handleClientRegistration).
   const callback = () => (globalThis as any).__oauthProviderOptions.clientRegistrationCallback;
 
-  it("refuses a plain-http remote redirect URI with invalid_redirect_uri", async () => {
+  // The provider (and so its options) is built on the first request; make one here so no test depends on test order.
+  beforeAll(async () => {
     await authorize(env(async () => ({ responseType: "code", clientId: "c1", redirectUri: "https://elsewhere.example/landing", scope: [], state: "s1" })));
+  });
+
+  it("refuses a plain-http remote redirect URI with invalid_redirect_uri", () => {
     expect(callback()({ clientMetadata: { redirect_uris: ["http://attacker.example/cb"] } })).toMatchObject({ code: "invalid_redirect_uri", status: 400 });
+  });
+
+  it("refuses a browser-launch scheme that wraps a web URL", () => {
+    expect(callback()({ clientMetadata: { redirect_uris: ["microsoft-edge:http://attacker.example/cb"] } })).toMatchObject({ code: "invalid_redirect_uri", status: 400 });
+  });
+
+  it("allows a known native client's scheme", () => {
+    expect(callback()({ clientMetadata: { client_name: "Cursor", redirect_uris: ["cursor://anysphere.cursor-mcp/oauth/callback"] } })).toBeUndefined();
   });
 
   it("refuses an over-long client_name with invalid_client_metadata", () => {
