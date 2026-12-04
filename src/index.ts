@@ -140,15 +140,19 @@ publicApp.use("/oauth/request/*", cors({
 }));
 publicApp.get("/oauth/request/:id", async (c) => {
   c.header("Cache-Control", "no-store");
+  // The consent page retries a 404 twice and says which try this is, so a miss that a retry fixes (KV not yet
+  // propagated) can be told apart from a link that really expired or was used.
+  const attempt = Math.min(9, Number(c.req.query("attempt")) || 0);
   const pending = await peekPending(c.env, c.req.param("id"));
-  // A request parked before a redirect rule shipped would be refused at the callback, so it isn't shown either.
-  if (!pending || redirectUriProblem(pending.request.redirectUri)) {
-    // One line per miss: KV is eventually consistent across locations, so a burst of these right after /authorize
-    // would mean the page reads before the record arrives (then the record belongs in a Durable Object).
-    console.log(JSON.stringify({ event: "oauth_request_info_miss", reason: pending ? "redirect_rule" : "not_found" }));
+  const expiresIn = pending ? Math.floor((pending.createdAt + PENDING_TTL_SECONDS * 1000 - Date.now()) / 1000) : 0;
+  // A request parked before a redirect rule shipped would be refused at the callback, so it isn't shown either; nor
+  // is one with under a second left.
+  if (!pending || expiresIn < 1 || redirectUriProblem(pending.request.redirectUri)) {
+    console.log(JSON.stringify({ event: "oauth_request_info_miss", attempt,
+      reason: !pending ? "not_found" : expiresIn < 1 ? "expiring" : "redirect_rule" }));
     return c.json({ error: "not_found", error_description: "This sign-in link has expired or was already used. Go back to your app and connect again." }, 404);
   }
-  const expiresIn = (pending.createdAt + PENDING_TTL_SECONDS * 1000 - Date.now()) / 1000;
+  if (attempt > 0) console.log(JSON.stringify({ event: "oauth_request_info_late", attempt }));
   return c.json(consentInfo(pending.request, pending.clientName, expiresIn));
 });
 
