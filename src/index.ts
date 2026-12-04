@@ -137,9 +137,9 @@ publicApp.use("/oauth/request/*", cors({
 }));
 publicApp.get("/oauth/request/:id", async (c) => {
   c.header("Cache-Control", "no-store");
-  // The consent page retries a 404 twice and says which try this is, so a miss that a retry fixes (KV not yet
-  // propagated) can be told apart from a link that really expired or was used.
-  const attempt = Math.min(9, Number(c.req.query("attempt")) || 0);
+  // The consent page retries a 404 twice and says which try this is. A retry that succeeds (oauth_request_info_late)
+  // means a transient miss, likely KV propagation; correlate with /authorize timing before moving the store.
+  const attempt = Math.max(0, Math.min(9, Math.trunc(Number(c.req.query("attempt")) || 0)));
   const pending = await peekPending(c.env, c.req.param("id"));
   const expiresIn = pending ? Math.floor((pending.createdAt + PENDING_TTL_SECONDS * 1000 - Date.now()) / 1000) : 0;
   // A request parked before a redirect rule shipped would be refused at the callback, so it isn't shown either; nor
@@ -147,7 +147,7 @@ publicApp.get("/oauth/request/:id", async (c) => {
   if (!pending || expiresIn < 1 || redirectUriProblem(pending.request.redirectUri)) {
     console.log(JSON.stringify({ event: "oauth_request_info_miss", attempt,
       reason: !pending ? "not_found" : expiresIn < 1 ? "expiring" : "redirect_rule" }));
-    return c.json({ error: "not_found", error_description: "This sign-in link has expired or was already used. Go back to your app and connect again." }, 404);
+    return c.json({ error: "not_found", error_description: "This sign-in request isn't available: it expired, was used, or was never made. Go back to your app and connect again." }, 404);
   }
   if (attempt > 0) console.log(JSON.stringify({ event: "oauth_request_info_late", attempt }));
   return c.json(consentInfo(pending.request, pending.clientName, expiresIn));
