@@ -7,9 +7,9 @@
   },
   "oql_spec": {
     "url": "https://help.openalex.org/access/oql-spec/",
-    "sha": "ad9de4108b610fe0",
-    "fetched_at": "2026-11-19",
-    "bytes": 71585
+    "sha": "d0070f662b1bfe9d",
+    "fetched_at": "2026-12-07",
+    "bytes": 71894
   },
   "api_quick_reference": {
     "url": "https://help.openalex.org/api/llm-quick-reference/",
