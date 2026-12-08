@@ -110,6 +110,35 @@ export function parseId(text: string): ParsedId | null {
   return null;
 }
 
+// ---- DOIs inside a short label --------------------------------------------------------------------------------
+
+/** At most this many DOIs answer by rule ("find works with these doi 10.1002/..., 10.1002/..."). */
+export const MAX_LISTED_DOIS = 25;
+/** The words beside the DOIs: a citation's label ("Tung 2024, JCO, DOI ..."), never more than this. */
+const MAX_LABEL_WORDS = 24;
+/** Words that ask about other works than the DOIs name ("papers citing 10.1038/..."): the model reads those. */
+const ABOUT_OTHERS = /\b(?:cit(?:e|es|ed|ing|ation|ations)|references?|referenc(?:ed|ing)|similar|related|like|compare[ds]?|versus|vs|than|authors?|coauthors?|journals?|topics?|count|how|who|which|why|what|when|where|since|before|after|between|by|cit[ae]n?|citan|zitier\w*|similaires?|similares?|semelhantes?)\b/i;
+
+/**
+ * One or more DOIs in a short text whose other words only label them (a citation, "doi:", a guideline's name): the
+ * works with those DOIs. Null when there is no DOI, too many, or the words ask about other works. A whole-text DOI
+ * or link is parseId's.
+ */
+export function listedDois(text: string): string[] | null {
+  const found = [...text.matchAll(/10\.\d{4,9}\/[^\s,;()<>"'\[\]{}]+/g)].map((m) => m[0].replace(/[.:$]+$/, ""));
+  const dois = [...new Set(found.map((d) => d.toLowerCase()))].map((d) => found.find((f) => f.toLowerCase() === d)!);
+  if (!dois.length || dois.length > MAX_LISTED_DOIS || !dois.every(isSafeDoi)) return null;
+  let rest = text;
+  for (const d of found) rest = rest.split(d).join(" ");
+  rest = rest.replace(/https?:\/\/\S*/g, " ").replace(/\b(?:dx\.)?doi(?:\.org)?\b\s*:?/gi, " ");
+  if (ABOUT_OTHERS.test(rest)) return null;
+  if (titleWords(rest).length > MAX_LABEL_WORDS) return null;
+  return dois;
+}
+
+/** The OQL for the works with these DOIs. */
+export const doisOql = (dois: string[]) => `get works where DOI is ${dois.length === 1 ? dois[0] : `(${dois.join(" or ")})`}`;
+
 // ---- plain keywords --------------------------------------------------------------------------------------------
 
 /**

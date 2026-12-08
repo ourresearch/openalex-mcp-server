@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { keywordsOk, parseId, readName, sameName, type Candidate } from "../src/plainInput";
+import { doisOql, keywordsOk, listedDois, parseId, readName, sameName, type Candidate } from "../src/plainInput";
 import { frontDoor, nearTitle, type Lookup } from "../src/frontDoor";
 
 describe("parseId", () => {
@@ -174,5 +174,27 @@ describe("frontDoor's plain-input routes", () => {
     expect(await frontDoor("bauhinia CuO nanoparticles", noRun, { oa: fakeApi({}, 0) })).toEqual({ path: "model", tried: ["keywords"] });
     const broken: Lookup = { get: async () => { throw new Error("down"); }, post: async () => { throw new Error("down"); } };
     expect(await frontDoor("kelp", noRun, { oa: broken })).toEqual({ path: "model", tried: ["name"] });
+  });
+});
+
+describe("DOIs with a label (oxjob #3093)", () => {
+  it("reads the DOIs in a citation or a list, and leaves questions about other works to the model", () => {
+    expect(listedDois("Tung 2024, JCO, DOI 10.1200/JCO.24.00662")).toEqual(["10.1200/JCO.24.00662"]);
+    expect(listedDois("Ann Oncol 2026 (doi 10.1016/j.annonc.2026.09.008, PMID 42906778)")).toEqual(["10.1016/j.annonc.2026.09.008"]);
+    expect(listedDois("10.2337/dci24-0032 — ADA/EASD 2024")).toEqual(["10.2337/dci24-0032"]);
+    expect(listedDois("find works with these doi 10.1002/2015GB005286,  10.1002/2017GL073174, 10.1002/2017GL074150"))
+      .toEqual(["10.1002/2015GB005286", "10.1002/2017GL073174", "10.1002/2017GL074150"]);
+    expect(listedDois("papers citing 10.1038/nature12373")).toBeNull();
+    expect(listedDois("how many works cite 10.1038/nature12373?")).toBeNull();
+    expect(listedDois("papers similar to 10.1038/nature12373")).toBeNull();
+    expect(listedDois("kelp forests")).toBeNull();
+    expect(doisOql(["10.1/a", "10.1/b"])).toBe("get works where DOI is (10.1/a or 10.1/b)");
+  });
+  it("answers a pasted DOI or a labelled one on a follow-up too, and never reads other follow-ups", async () => {
+    const posts: string[] = [];
+    expect(await frontDoor("10.1111/pedi.13406", noRun, { oa: fakeApi({}, 0, posts), followUp: true })).toMatchObject({ path: "id" });
+    expect(await frontDoor("Wimmer 2014, J Med Genet (doi 10.1136/jmedgenet-2014-102284)", noRun, { oa: fakeApi({}, 0, posts), followUp: true }))
+      .toMatchObject({ path: "id", oql: "get works where DOI is 10.1136/jmedgenet-2014-102284", note: "The work with this DOI." });
+    expect(await frontDoor("only open access", noRun, { oa: fakeApi({}, 100), followUp: true })).toEqual({ path: "model", tried: [] });
   });
 });

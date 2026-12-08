@@ -7,7 +7,7 @@
 
 import { titleWords } from "./text";
 import {
-  REQUEST, keywordsOk, kindWord, parseId, readName, sameName, sameWords, worksOf,
+  REQUEST, doisOql, keywordsOk, kindWord, listedDois, parseId, readName, sameName, sameWords, worksOf,
   type Candidate, type IdKind, type NameReading, type OrgKind, type ParsedId,
 } from "./plainInput";
 import type { OpenAlexLike } from "./chat";
@@ -386,16 +386,30 @@ export interface FrontDoorOptions {
  */
 export async function frontDoor<P extends TitlePreview>(text: string, run: (oql: string) => Promise<P>, opts: FrontDoorOptions = {}): Promise<FrontDoor<P>> {
   const tried: string[] = [];
-  const oa = opts.followUp ? undefined : opts.oa;
-  if (oa) {
+  // An identifier, or DOIs with only a label beside them, name works whatever the page shows, so a follow-up gets
+  // them too (a chat of pasted references sent each one to the model, #3093).
+  if (opts.oa) {
     const id = parseId(text);
     if (id) {
-      const hit = await lookupId<P>(oa, id);
+      const hit = await lookupId<P>(opts.oa, id);
       if (hit) return hit;
       if (id.fromLink) return { path: "model", tried: ["id"] };   // a link is no title, name or keywords
       tried.push("id");
+    } else {
+      const dois = listedDois(text);
+      if (dois) {
+        const p = await runQuick(opts.oa, doisOql(dois));
+        if (p.ok && p.count) {
+          const missing = dois.length - p.count;
+          const note = dois.length === 1 ? "The work with this DOI."
+            : `The works with these ${dois.length} DOIs${missing > 0 ? `; ${missing} of them ${missing === 1 ? "isn't" : "aren't"} in OpenAlex` : ""}.`;
+          return { path: "id", oql: p.canonical ?? doisOql(dois), preview: p, note };
+        }
+        tried.push("id");
+      }
     }
   }
+  const oa = opts.followUp ? undefined : opts.oa;
   const t = titleCandidate(text);
   const b = booleanSearch(text);
   // names (and a sure name's works), keywords and the title's words are looked up beside the title, so none waits on
@@ -455,6 +469,22 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   }
   tried.push("keywords");
   return { path: "model", tried };
+}
+
+/**
+ * The person's words as a keyword search, for a fresh question the model declined or wrote no query for (#3093: a
+ * paper title its safety screen refused; a question it left without a query). Null when nothing matches or the
+ * search fails.
+ */
+export async function keywordFallback(oa: Lookup, text: string): Promise<{ oql: string; preview: TitlePreview } | null> {
+  const s = cleanSearchText(text);
+  if (!s) return null;
+  try {
+    const p = previewOf(await oa.get("/works", { "search.title_abstract_keywords": s, per_page: 5, select: "id,display_name,publication_year,cited_by_count" }));
+    return p.ok && p.count ? { oql: p.canonical!, preview: p } : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---- the plain-input routes' lookups (rules in plainInput.ts) ----------------------------------------------------

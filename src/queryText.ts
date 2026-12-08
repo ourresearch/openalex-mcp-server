@@ -33,7 +33,7 @@ import { CHAT_EFFORT, CHAT_MODEL, publicPreview, runChat, runOql, type ChatEvent
 import { authorShort } from "./ids";
 import { UsersApiClient } from "./users";
 import { oqlIsNumbers, oqlThingFirst, splitOqlSteps } from "./oql";
-import { frontDoor } from "./frontDoor";
+import { frontDoor, keywordFallback } from "./frontDoor";
 import { HELP_EFFORT, HELP_MODEL, helpDesk, routeQuestion, type RouteResult } from "./router";
 import { OpenAlexClient } from "./openalex";
 import { JEV_URL, JEV_MODEL } from "./sameWork";
@@ -381,6 +381,9 @@ export function outcomeLine(
   };
 }
 
+/** Model outcomes that fall back to a keyword search on a fresh question (chat.ts's error texts); never a failed call. */
+const NO_QUERY_FALLBACK = /^The model declined this request|^The assistant stopped without a query|^The assistant ran out of steps without a query/;
+
 async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEnv, deps: Deps, started: number): Promise<Response> {
   const key = callerKey(req);
   if (!key) return reply(401, { error: "Send your OpenAlex API key as \"Authorization: Bearer YOUR_KEY\"." }, 0);
@@ -461,6 +464,18 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
       confidence: null, count: null, preview: null,
       meta: { ...meta, model_error: refused ? error : undefined, cost: { credits: 0, usd: 0 } },
     }, 0);
+  }
+  if (!answer && !followUp && NO_QUERY_FALLBACK.test(error ?? "")) {
+    // the model declined or wrote no query: the person's words as a keyword search, free, rather than a red error
+    const kw = await keywordFallback(openalex, parsed.text);
+    if (kw) {
+      return reply(200, {
+        text: parsed.text, route: "keywords", oql: kw.oql, sort: null,
+        note: "We couldn't write a query for this, so these are the works with your words in the title, abstract or keywords.",
+        confidence: null, count: kw.preview.count ?? null, preview: publicPreview(kw.preview),
+        meta: { ...meta, path: "keywords", model_error: error, cost: { credits: 0, usd: 0 } },
+      }, 0);
+    }
   }
   if (!answer) {
     const modelFailed = (error ?? "").startsWith("The model call failed");
