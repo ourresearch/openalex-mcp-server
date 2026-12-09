@@ -81,12 +81,29 @@ export const pageQueryNote = (q: string) => `(The results page currently shows t
 /** A preview as the model and the page see it: without the older form, which only the word check reads. */
 export const publicPreview = ({ pipeline: _pipeline, ...rest }: Preview): Preview => rest;
 
+/**
+ * A follow-up edits the page's own works, so its prompt drops the papers rule (oxjob #3093): with the rule, follow-ups
+ * added the traditional-work filter to plain edits ("as a list", "add mean FWCI by SDG"), silently changing counts the
+ * person already had. Fresh questions keep it.
+ */
+export function withoutPapersRule(prompt: string): string {
+  return prompt
+    .split("\n").filter((line) => !line.startsWith("- Papers, publications, output and research mean")).join("\n")
+    .replace("work type (beyond the papers rule below)", "work type")
+    .replace(
+      "papers, publications, output and research are `works` that are traditional scholarly works (`where it's a traditional scholarly work`); plain `works` counts every type, datasets too.",
+      "papers, publications, output and research are `works`, which counts every type, datasets too.",
+    )
+    .replaceAll(" where it's a traditional scholarly work", "");
+}
+
 /** The system prompt: rules, the person's institution when the page knows it, then the OQL guide. */
-export function systemPrompt(institution?: Institution | null, guide: string = CHAT_GUIDE, year: number = new Date().getUTCFullYear()): string {
+export function systemPrompt(institution?: Institution | null, guide: string = CHAT_GUIDE, year: number = new Date().getUTCFullYear(), followUp = false): string {
   const who = institution
     ? `\nThe person's profile says they are at ${institution.name} (${institution.id}). Use it only when they say "our institution", "our researchers" or "we" and name no institution at all; if they name or abbreviate one, resolve that one.\n`
     : `\nWhen the person says "our institution" or "we" without naming one, use the most likely reading and say in the note which institution the query assumes, so they can correct it.\n`;
-  return basePrompt(year) + who + "\nThe OQL guide follows.\n\n" + guide.replaceAll("{YEAR}", String(year));
+  const prompt = basePrompt(year) + who + "\nThe OQL guide follows.\n\n" + guide.replaceAll("{YEAR}", String(year));
+  return followUp ? withoutPapersRule(prompt) : prompt;
 }
 
 /** What find_entity may look up. The tool schema lists them, but the model's input isn't held to it: findEntity checks. */
@@ -317,7 +334,7 @@ export async function runChat(
       ? before + last.content + after
       : [...(before ? [{ type: "text" as const, text: before }] : []), ...last.content, ...(after ? [{ type: "text" as const, text: after }] : [])];
   }
-  const system = systemPrompt(input.institution, deps.guide);
+  const system = systemPrompt(input.institution, deps.guide, undefined, Boolean(input.currentQuery));
   const effort = deps.effort || CHAT_EFFORT;
   const model = deps.model || CHAT_MODEL;
   // The words the person typed (this turn, earlier turns, and the page's query): searches may use only these (searchWords.ts)

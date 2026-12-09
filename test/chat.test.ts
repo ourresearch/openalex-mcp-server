@@ -305,6 +305,17 @@ describe("systemPrompt", () => {
     expect(p).not.toContain("{YEAR}");
     expect(p).toContain("where it's a traditional scholarly work by year from 2004–2026");
   });
+  it("a follow-up's prompt has no papers rule; a fresh question's keeps it (oxjob #3093)", () => {
+    const fresh = systemPrompt(null, undefined, 2026);
+    const follow = systemPrompt(null, undefined, 2026, true);
+    expect(fresh).toContain("- Papers, publications, output and research mean");
+    expect(follow).not.toContain("Papers, publications, output and research mean");
+    expect(follow).not.toContain("where it's a traditional scholarly work");
+    expect(follow).not.toContain("beyond the papers rule");
+    expect(follow).toContain("papers, publications, output and research are `works`, which counts every type, datasets too.");
+    expect(follow).toContain("get the count of [University of Florida](I33213144)'s works by year from 2004–2026");
+    expect(follow).toContain("- Green open access, as an open access status");
+  });
 });
 
 describe("nothing to look for (#1494)", () => {
