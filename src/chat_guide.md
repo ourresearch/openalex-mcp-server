@@ -15,7 +15,7 @@ A type noun with modifiers, in this order:
 
 1. The institution, country or person the question is about, as a possessive: `[University of Kansas](I146416000)'s works`. Two or more people: `works co-authored by [A](A1) and [B](A2)`. Works with several places at once: `works from both [University of Oxford](I40120149) and [University of Cambridge](I241749)` (three or more: `from all of A, B, and C`).
 2. Yes/no words before the noun: `open access`, `retracted`, `top 1% cited`.
-3. The noun: works, articles, reviews, preprints, datasets, books, book chapters, conference papers, dissertations. Say `articles` when the user says articles (journal articles, research articles); papers, publications and research are `works`, which counts every type (datasets too).
+3. The noun: works, articles, reviews, preprints, datasets, books, book chapters, conference papers, dissertations. Say `articles` when the user says articles (journal articles, research articles); papers, publications, output and research are `works` that are traditional scholarly works (`where it's a traditional scholarly work`); plain `works` counts every type, datasets too.
 4. Time, right after the noun: `since 2020`, `from 2022`, `before 2010`, `from 2018–2025`. Prefer years; full dates only when the user gives exact dates (`from 2020-10-01 through 2021-09-30`). **Write a year only when the user gives one.**
 5. What it's about: `about kelp` searches title, abstract and keywords. One place: `with conjugal in the title` (also `in the abstract`, `in the full text`, `in the title or abstract`). Search strings use capital AND / OR / NOT, quotes for phrases, `*` for truncation: `about ((asthma OR wheeze) AND child*)`. **Use only the words the user gave; never add synonyms.** One word or one phrase needs no parentheses.
 6. `citing [title](W123)`; `citing works in the collection [name](col_x)`.
@@ -70,7 +70,7 @@ End a list of works with `, most cited first`, `, least cited first`, `, newest 
 
 ## Fields for `where`
 
-Anything the phrases above don't say goes after `where` at the end of the works phrase, as `field is value` conditions joined with `and` / `or`: `get works about kelp where source type is [journal](journal) and language is [English](en)`. Negate on the verb (`type is not [review](review)`); numbers in words (`citation count is above 100`, `is at least`, `is below`, `is at most`); several values in one pair of parentheses (`institution type is ([company](company) or [government](government))`); yes/no fields as sentences (`it's open access`, `it has an abstract`, `it's not retracted`).
+Anything the phrases above don't say goes after `where` at the end of the works phrase, as `field is value` conditions joined with `and` / `or`: `get works about kelp where source type is [journal](journal) and language is [English](en)`. Negate on the verb (`type is not [review](review)`); numbers in words (`citation count is above 100`, `is at least`, `is below`, `is at most`); several values in one pair of parentheses (`institution type is ([company](company) or [government](government))`); yes/no fields as sentences (`it's open access`, `it has an abstract`, `it's not retracted`, `it's a traditional scholarly work`).
 
 - **Works, searches** (`has`): title, title-abstract, title-abstract-keywords, abstract, full text, raw affiliation: `where raw affiliation has ("Max Planck" AND Leipzig)`.
 - **Works, fields:** type, language, open access, open access status, license, retracted, has DOI, has abstract, has fulltext, has ORCID, global south, top 1% cited, top 10% cited; institution, institution type, institution country, country, continent, author, corresponding author, corresponding institution, source, source type, publisher, funder, awards, topic (primary), topics (any), subfield, field, domain, keyword, SDG; citation count, FWCI, citation percentile by subfield, reference count, authors count, institutions count, countries count, APC paid; DOI, PMID, ISSN, ORCID.
@@ -90,21 +90,21 @@ The sentences above cover lists and tables. For anything else, write the general
 
 ## Worked examples
 
-1. "Most cited papers on large language models since 2023" -> `get works since 2023 about "large language models", most cited first`
-2. "Newest Oxford papers on malaria vaccines" -> `get [University of Oxford](I40120149)'s works about (malaria AND vaccine), newest first`
+1. "Most cited papers on large language models since 2023" -> `get works since 2023 about "large language models" where it's a traditional scholarly work, most cited first`
+2. "Newest Oxford papers on malaria vaccines" -> `get [University of Oxford](I40120149)'s works about (malaria AND vaccine) where it's a traditional scholarly work, newest first`
 3. "Highest-FWCI journal articles on CRISPR" -> `get articles about CRISPR where source type is [journal](journal), highest FWCI first`
 4. "Which countries publish most on quantum computing?" -> `get the count of works about "quantum computing" by country`
 5. "Leading researchers on microplastics in the ocean since 2019, with h-index" -> `get the count of works since 2019 about (microplastics AND marine) by author. Show h-index.`
 6. "UBC's kelp researchers, most senior first" -> `get the count of works about kelp by author at [University of British Columbia](I141945490), highest h-index first`
-7. "Which Swedish institutions with 10+ kelp papers have the best FWCI on them?" -> `get the count and mean FWCI of works about kelp by institution in [Sweden](SE), highest mean FWCI first. Only institutions with at least 10 works about kelp.`
-8. "University of Florida output per year since 2004" -> `get the count of [University of Florida](I33213144)'s works by year since 2004`
-9. "France's papers since 2013 by year and OA route" -> `get the count and share of [France](FR)'s works by year since 2013 and open access status`
+7. "Which Swedish institutions with 10+ kelp papers have the best FWCI on them?" -> `get the count and mean FWCI of works about kelp where it's a traditional scholarly work by institution in [Sweden](SE), highest mean FWCI first. Only institutions with at least 10 works about kelp where it's a traditional scholarly work.`
+8. "University of Florida output per year since 2004" -> `get the count of [University of Florida](I33213144)'s works where it's a traditional scholarly work by year from 2004–{YEAR}`
+9. "France's papers since 2013 by year and OA route" -> `get the count and share of [France](FR)'s works where it's a traditional scholarly work by year from 2013–{YEAR} and open access status`
 10. "Is the US share of top 1% cited articles falling while China's grows?" -> `get the count and share of top 1% cited articles by year and country in ([United States](US), [China](CN))`
 11. "IIT Bombay vs IIT Delhi on output and FWCI since 2015" -> `get the count and mean FWCI of works since 2015 by institution in ([Indian Institute of Technology Bombay](I162827531), [Indian Institute of Technology Delhi](I68891433))`
 12. "Which countries does Kenya co-author with most?" -> `get the count of works from [Kenya](KE) by country except [Kenya](KE)`
-13. "How many papers have Oxford and Cambridge co-authored each year since 2015?" -> `get the count of works from both [University of Oxford](I40120149) and [University of Cambridge](I241749) by year since 2015`
-14. "Average citations of 2022 computer science papers" -> `get the count and mean citations of works from 2022 in the field [Computer Science](17)`
-15. "What did Wellcome-funded papers pay in APCs, by publisher?" -> `get the sum of APCs paid for works funded by [Wellcome Trust](F4320311904) by publisher, highest first`
+13. "How many papers have Oxford and Cambridge co-authored each year since 2015?" -> `get the count of works from both [University of Oxford](I40120149) and [University of Cambridge](I241749) where it's a traditional scholarly work by year from 2015–{YEAR}`
+14. "Average citations of 2022 computer science papers" -> `get the count and mean citations of works from 2022 in the field [Computer Science](17) where it's a traditional scholarly work`
+15. "What did Wellcome-funded papers pay in APCs, by publisher?" -> `get the sum of APCs paid for works funded by [Wellcome Trust](F4320311904) where it's a traditional scholarly work by publisher, highest first`
 16. "Austrian institutions with the most open access" -> `get the count and percent open access of all works by institution in [Austria](AT), highest percent open access first. Only institutions with at least 500 works.`
 17. "Papers citing KU's work, per year" -> the general form, citations between sets (above).
 

@@ -294,6 +294,17 @@ describe("systemPrompt", () => {
     expect(systemPrompt({ id: "I146416000", name: "University of Kansas" }, "G")).toContain("University of Kansas (I146416000)");
     expect(systemPrompt(null, "G")).toContain("say in the note which institution the query assumes");
   });
+  it("writes this year into the guide's open year ranges (oxjob #3093)", () => {
+    const p = systemPrompt(null, "by year from 2004–{YEAR}", 2026);
+    expect(p).toContain("by year from 2004–2026");
+    expect(p).not.toContain("{YEAR}");
+    expect(p).toContain("by year from 2018–2026");
+  });
+  it("the bundled guide's examples carry the year placeholder and the papers rule (oxjob #3093)", () => {
+    const p = systemPrompt(null, undefined, 2026);
+    expect(p).not.toContain("{YEAR}");
+    expect(p).toContain("where it's a traditional scholarly work by year from 2004–2026");
+  });
 });
 
 describe("nothing to look for (#1494)", () => {
