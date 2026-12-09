@@ -102,6 +102,15 @@ describe("readName", () => {
     expect(sameName("PARTHIBAN S", ["S. Parthiban"])).toBe(false);
     expect(sameName("Gamal Ahmed Mohammed", ["Ahmed Gamal Mohammed"], true)).toBe(false);
   });
+  it("is a one-name person for one word when that person outweighs the word as keywords (oxjob #3093)", () => {
+    expect(readName("Elmustian", [], [org("author", "Elmustian Elmustian", 163), org("author", "Elmustian Elmustian", 2)], 2))
+      .toMatchObject({ route: "person", pick: { works: 163 }, others: [] });
+    expect(readName("elmustian", [], [org("author", "Elmustian", 40)], 2)).toMatchObject({ route: "person" });
+    // the word as keywords outweighs the person, a two-word profile isn't a one-name person, and a tiny profile never decides
+    expect(readName("kelp", [], [org("author", "Kelp Kelp", 4)], 16050)).toEqual({ route: "keywords" });
+    expect(readName("Elmustian", [], [org("author", "Rahman Elmustian", 163)], 2)).toEqual({ route: "keywords" });
+    expect(readName("Zyx", [], [org("author", "Zyx Zyx", 6)], 0)).toEqual({ route: "keywords" });
+  });
   it("is unsure, not keywords, when people have the typed name's words in another order", () => {
     const reordered = { ...org("author", "Ahmed Gamal Mohammed", 40, false), sameWords: true };
     expect(readName("Gamal Ahmed Mohammed", [], [reordered], 30)).toMatchObject({ route: "unsure" });

@@ -576,7 +576,8 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
       .then((d: any) => (Array.isArray(d?.results) ? d.results : []))
       .catch(() => null);
   const names = words <= MAX_NAME_WORDS;
-  const person = names && words >= 2 && words <= MAX_PERSON_WORDS && !/\d/.test(s);
+  // one word too: a one-name person ("Elmustian"), read only when the person outweighs the word as keywords
+  const person = names && words <= MAX_PERSON_WORDS && !/\d/.test(s);
   const kwFound = oa.get("/works", { "search.title_abstract_keywords": s, per_page: 5, select: "id,display_name,publication_year,cited_by_count" })
     .then(previewOf, (): TitlePreview => ({ ok: false }));
   const kwChecked = kwFound.then(async (k) => !k.ok || !k.canonical!.includes('"') || !keywordsOk(text)

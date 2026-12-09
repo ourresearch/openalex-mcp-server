@@ -252,6 +252,8 @@ const PERSON_SHARE = 0.1;
  * works about cells; not "Nanomedicine", a journal of 3,766).
  */
 const ONE_WORD_MIN_WORKS = 10000;
+/** A one-name person (the name alone, or twice) is a one-word input's reading from this many works up. */
+const MONONYM_MIN_WORKS = 10;
 /** Two organizations of the same name: the bigger one is the reading when it has this many times the works (Harvard University the institution, 973K, and the funder, 47K). */
 const ORG_LEAD = 5;
 /** One person's profile is the reading when it holds this share of the works of everyone by that name (profile splits). */
@@ -286,7 +288,16 @@ export function readName(text: string, orgs: Candidate[], people: Candidate[], k
     const within = byWorks(orgs.filter((c) => !c.exact && c.kind === "institution" && ` ${nameKey(c.name)} `.includes(` ${key} `)
       && c.works >= kw && c.works >= ONE_WORD_MIN_WORKS));
     const maybe = named[0] ?? within[0];
-    return maybe ? { route: "unsure", maybe } : { route: "keywords" };
+    if (maybe) return { route: "unsure", maybe };
+    // a one-name person, listed with the name twice or once ("Elmustian Elmustian", 163 works), whose works outnumber
+    // the word as keywords (2 works): that person (#3093: asked three times as one word, answered with keywords)
+    const mono = byWorks(people.filter((c) => c.works > Math.max(kw, MONONYM_MIN_WORKS - 1)
+      && nameKey(c.name).split(" ").every((w) => w === key)));
+    if (mono.length) {
+      const [top] = mono;
+      return { route: "person", pick: top, others: mono.slice(1).filter((c) => c.works >= 0.05 * top.works).slice(0, 2) };
+    }
+    return { route: "keywords" };
   }
   const o = byWorks(orgs.filter((c) => c.exact && c.works > 0 && c.works >= ORG_SHARE * kw));
   const p = byWorks(people.filter((c) => c.exact && c.works > 0));
