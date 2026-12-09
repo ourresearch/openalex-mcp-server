@@ -28,6 +28,11 @@
   "vars": {
     "ENVIRONMENT": "production",
     "OPENALEX_API_BASE": "https://api.openalex.org",
-    "USERS_API_BASE": "https://user.openalex.org"
+    "USERS_API_BASE": "https://user.openalex.org",
+    // A message sent while the page shows a query runs on Haiku 5.5 at high effort (oxjob #3093): on 241 follow-ups
+    // with gold it was as right as Opus 5.5 xhigh (96.7% vs 95.9%, paired difference -1.5 to +3.1 points), at about
+    // 1/20 of the cost and a shorter wait. Fresh questions stay on Opus.
+    "FOLLOWUP_MODEL": "claude-haiku-5-5",
+    "FOLLOWUP_EFFORT": "high"
   }
 }
