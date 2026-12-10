@@ -96,7 +96,10 @@ export async function oauthLogin(opts: LoginOptions): Promise<LoginResult> {
   const requestId = consent.searchParams.get("request");
   const returnUrl = consent.searchParams.get("return");
   if (!requestId || !returnUrl) throw new Error(`consent URL missing request/return: ${consent}`);
-  if (consent.searchParams.get("client") !== clientName) throw new Error(`consent page shows client=${consent.searchParams.get("client")}`);
+  // Since #2323 step 3 the link carries no client name (the consent page reads it from /oauth/request/:id); an old-style
+  // link that does name one must name ours.
+  const shown = consent.searchParams.get("client");
+  if (shown !== null && shown !== clientName) throw new Error(`consent page shows client=${shown}`);
 
   // 5. What the consent page does when the user clicks Allow.
   const consentRes = await must(

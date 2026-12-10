@@ -15,6 +15,7 @@ import { extractDoi } from "./text";
 import { matchFreeText } from "./references";
 import type { SameWorkJudge } from "./sameWork";
 import { pool } from "./pool";
+import { rankByTopicWorks, TOPIC_RANK_POOL, type TopicRankKind } from "./entityTopics";
 import { oqlHasSearch, oqlHasGroupBy, oqlHasSample, oqlSamplesItsRows, OQL_GROUP_DIMS, oqlIsPipeline, oqlHasCalculate, oqlAddSample, oqlAddGroupBy, prepareAnyOql, queryEcho } from "./oql";
 import { registerCalculateTools, PIPELINE_GUIDE } from "./calculateTools";
 import { shapeCalculation, calculationResult } from "./calculate";
@@ -662,13 +663,13 @@ export function createServer(ctx: ServerContext): McpServer {
       title: "Search authors, institutions, sources, topics, funders, publishers",
       description:
         "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers. " +
-        "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), institutions of a type in a country. " +
+        "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), the institutions or journals with the most works on a topic (institutions or sources + topic_ids: ranked by their works on it, works_in_topic), institutions of a type in a country. " +
         "Author results include current institutions, h-index and top topics so the right person can be picked when names collide.",
       inputSchema: {
         entity_type: entityEnum.describe("Which kind of entity to search."),
         query: z.string().max(500).optional().describe("Name or partial name, e.g. \"Jennifer Doudna\", \"MIT\", \"Nature Communications\", \"CRISPR\". Optional when filters are given."),
         institution_ids: z.array(z.string()).optional().describe("authors: current institution (includes child institutions). institutions: restrict to these or their children."),
-        topic_ids: z.array(z.string()).optional().describe("authors/sources/institutions: only those with works carrying these topics (T…) among any of their topics; works_in_topic counts those works (the any_topic_ids meaning in the works tools, not their primary-topic topic_ids)."),
+        topic_ids: z.array(z.string()).optional().describe("Topics (T…), meaning works carrying any of them among any of their topics (the any_topic_ids meaning in the works tools, not their primary-topic topic_ids). authors: only those with these among their topics; works_in_topic counts those works. institutions/sources: ranked by their works on these topics, counted from the works as group_works counts (an institution with its sub-units; a source as the works' primary source), most first unless sort says otherwise; works_in_topic is that count; the 200 with the most are ranked."),
         country: z.string().length(2).optional().describe("ISO country code: authors (current institution), institutions, sources, funders, publishers."),
         type: z.string().max(40).optional().describe("institutions: education, healthcare, company, government, nonprofit, facility, funder, archive, other. sources: journal, repository, conference, ebook platform, book series."),
         has_orcid: z.boolean().optional().describe("authors: only profiles with an ORCID."),
@@ -677,7 +678,7 @@ export function createServer(ctx: ServerContext): McpServer {
         max_apc_usd: z.number().int().min(0).optional().describe("sources: article processing charge at most this many USD (0 = no APC)."),
         min_works_count: z.number().int().min(0).optional().describe("Minimum number of works."),
         min_h_index: z.number().int().min(0).optional().describe("authors/sources/institutions: minimum h-index."),
-        sort: z.enum(["relevance", "works_count", "cited_by_count", "h_index"]).optional().describe("Default: relevance when there is a query, otherwise works_count. Descending."),
+        sort: z.enum(["relevance", "works_count", "cited_by_count", "h_index"]).optional().describe("Default: relevance when there is a query, otherwise works_count. Descending. Institutions and sources with topic_ids: works_count means works on the topics (works_in_topic)."),
         limit: z.number().int().min(1).max(50).optional().describe("Results per page, 1-50. Default 10."),
         page: z.number().int().min(1).max(100).optional().describe("Page number. Default 1."),
         raw_filter: z.string().max(1000).optional().describe("Escape hatch: extra filter expression appended verbatim, using the syntax at https://help.openalex.org/api/filtering/ for this entity type."),
@@ -689,34 +690,50 @@ export function createServer(ctx: ServerContext): McpServer {
         const kind = args.entity_type as EntityType;
         const query = args.query?.trim();
         const f: string[] = [];
+        // Institutions and sources with topic_ids are ranked from the works (oxjob #3111, entityTopics.ts): `wf` narrows
+        // those works where they can say what an entity filter says (with the shared work filters built below); the
+        // entity filters in `f` still apply to the records.
+        const wf: string[] = [];
         const inst = idList(args.institution_ids).join("|");
         const topics = idList(args.topic_ids).join("|");
         const cc = args.country?.toUpperCase();
+        const topicRanked = !!topics && (kind === "institutions" || kind === "sources");
         if (inst) {
           if (kind === "authors") f.push(`last_known_institutions.lineage:${inst}`);
           else if (kind === "institutions") f.push(`lineage:${inst}`);
           else return fail(`institution_ids applies to authors and institutions, not ${kind}.`);
         }
         if (topics) {
-          if (kind === "authors" || kind === "sources" || kind === "institutions") f.push(`topics.id:${topics}`);
-          else return fail(`topic_ids applies to authors, sources and institutions, not ${kind}.`);
+          if (kind === "authors") f.push(`topics.id:${topics}`);
+          else if (!topicRanked) return fail(`topic_ids applies to authors, sources and institutions, not ${kind}.`);
         }
         if (cc) {
           if (kind === "authors") f.push(`last_known_institutions.country_code:${cc}`);
           else if (kind === "publishers") f.push(`country_codes:${cc}`);
           else if (kind === "topics") return fail("country does not apply to topics.");
           else f.push(`country_code:${cc}`);
+          if (kind === "sources") wf.push(`primary_location.source.country_code:${cc}`);
         }
         if (args.type) {
-          if (kind === "institutions" || kind === "sources") f.push(`type:${args.type.trim().toLowerCase().replace(/,/g, " ")}`);
+          const type = args.type.trim().toLowerCase().replace(/,/g, " ");
+          if (kind === "institutions" || kind === "sources") f.push(`type:${type}`);
           else return fail(`type applies to institutions and sources, not ${kind}.`);
+          wf.push(kind === "institutions" ? `authorships.institutions.type:${type}` : `primary_location.source.type:${type}`);
         }
         if (args.has_orcid !== undefined) {
           if (kind !== "authors") return fail("has_orcid applies to authors only.");
           f.push(`has_orcid:${args.has_orcid}`);
         }
-        if (args.is_oa !== undefined) { if (kind !== "sources") return fail("is_oa applies to sources only."); f.push(`is_oa:${args.is_oa}`); }
-        if (args.is_in_doaj !== undefined) { if (kind !== "sources") return fail("is_in_doaj applies to sources only."); f.push(`is_in_doaj:${args.is_in_doaj}`); }
+        if (args.is_oa !== undefined) {
+          if (kind !== "sources") return fail("is_oa applies to sources only.");
+          f.push(`is_oa:${args.is_oa}`);
+          wf.push(`primary_location.source.is_oa:${args.is_oa}`);
+        }
+        if (args.is_in_doaj !== undefined) {
+          if (kind !== "sources") return fail("is_in_doaj applies to sources only.");
+          f.push(`is_in_doaj:${args.is_in_doaj}`);
+          wf.push(`primary_location.source.is_in_doaj:${args.is_in_doaj}`);
+        }
         if (args.max_apc_usd !== undefined) { if (kind !== "sources") return fail("max_apc_usd applies to sources only."); f.push(`apc_usd:<${args.max_apc_usd + 1}`); }
         if (args.min_works_count) f.push(`works_count:>${args.min_works_count - 1}`);
         if (args.min_h_index) {
@@ -724,8 +741,39 @@ export function createServer(ctx: ServerContext): McpServer {
           f.push(`summary_stats.h_index:>${args.min_h_index - 1}`);
         }
         if (args.raw_filter?.trim()) f.push(args.raw_filter.trim());
-        if (!query && !f.length) return fail("Provide a query or at least one filter.");
+        if (!query && !f.length && !topicRanked) return fail("Provide a query or at least one filter.");
         const sortKey = args.sort ?? (query ? "relevance" : "works_count");
+        if (topicRanked) {
+          const limit = args.limit ?? 10, page = args.page ?? 1;
+          // Counting works_in_topic keeps only the narrowing that keeps every count whole: an institution's own lineage
+          // (institution_ids) and a source's fields; an institution's country or type only helps find the candidates.
+          const topicWorks = { any_topic_ids: idList(args.topic_ids), institution_ids: kind === "institutions" ? args.institution_ids : undefined };
+          const countFilter = buildWorkFilter(topicWorks, kind === "sources" ? wf : [])!;
+          const worksFilter = buildWorkFilter({ ...topicWorks, countries: kind === "institutions" && cc ? [cc] : undefined }, wf)!;
+          // Without a name, relevance has nothing to rank by: works on the topic.
+          const sort = sortKey === "relevance" && !query ? "works_count" : sortKey;
+          const r = await rankByTopicWorks(client, { kind: kind as TopicRankKind, topics, worksFilter, countFilter, entityFilters: f, query, sort, limit, page });
+          const results = r.rows.map((x) => shapeEntity(kind, x.entity, false, [], x.works ?? undefined));
+          return ok(compact({
+            entity_type: kind,
+            query: query ?? null,
+            filter: f.length ? f.join(",") : null,
+            // The works query that ranks them (and counts works_in_topic); the entity filters and name apply after it.
+            ranked_by: compact({
+              order: sort === "works_count" ? "works on the topic (works_in_topic), most first" : sort === "relevance" ? "name match" : `${sort}, among the ${kind} found with works on the topic`,
+              works_filter: worksFilter,
+              group_by: r.groupBy,
+              ...queryEcho(r.groupData),
+            }),
+            ...pagingInfo({ count: r.total, page, per_page: limit }, results.length),
+            note: r.poolFull
+              ? `The works API groups at most ${TOPIC_RANK_POOL}, so these come from the ${TOPIC_RANK_POOL} ${kind} with the most works on the topic` +
+                (f.length || query ? ` that pass the filters${r.added ? `, plus ${r.added} more found by ${query ? "the name search" : "their own top topics"}` : ""}` : "") +
+                `; total_results counts only those, not every one with works on the topic. calculate_works lists them all (get the count of works where topics is (${topics.replace(/\|/g, " or ")}) by ${kind === "institutions" ? "institution" : "source"}).`
+              : undefined,
+            results,
+          }));
+        }
         const sort = sortKey === "relevance" ? (query ? undefined : "works_count:desc") : sortKey === "h_index" ? "summary_stats.h_index:desc" : `${sortKey}:desc`;
         const data = await client.get<ListResponse>(`/${kind}`, {
           search: query || undefined,

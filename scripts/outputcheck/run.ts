@@ -15,6 +15,8 @@
  *   lineage     (oxjob #2644) group_works by publisher (40 biggest of 2023) and analyze_works top_institutions (6 sets):
  *               each row equals the count of the same tools' publisher_ids / institution_ids filter (sub-units
  *               included); and group_works(institution_ids=[CNRS], group_by=institution) gives CNRS's row = total_works
+ *   entitytopics (oxjob #3111) search_entities(institutions | sources, topic_ids) on #1857 wave 43's 40 topics
+ *               (topics43.json): the true top 10 by works on the topic are returned, ranked, with works_in_topic
  * Fixtures were built by oxjob #1885's work/build_fixtures.py (2026-10-26).
  */
 import { readFileSync } from "node:fs";
@@ -205,7 +207,60 @@ async function lineage() {
   return { set: "lineage", publishersOff: pubOff.length, publishers: pubRows.length, institutionsOff: instOff, institutionsFar: instFar, institutions: instRows, cnrsOk };
 }
 
-const SETS: Record<string, () => Promise<any>> = { bigauthors, cby, topics, lineage };
+// oxjob #3111: search_entities(institutions | sources, topic_ids=[T]) must rank by works on the topic. Truth: the works
+// API's group_by over works carrying T (#1857 wave 43's 40 topics, frozen in topics43.json).
+//   reach: of each topic's true top 10 (an institution's own works, authorships.institutions.id; journals by primary
+//          source), how many the tool returns in its first 50 results (target >= 380/400 each)
+//   top10: the tool's first 10 against the top 10 by the tool's own meaning (institutions with their sub-units, as
+//          group_works counts: authorships.institutions.lineage; sources: primary source among journals), and rows
+//          whose works_in_topic equals that count
+//   examples: Mayo Clinic top 3 for amyloidosis (T11305); Harvard and MIT in CRISPR's (T10878) first 20; Nature among
+//          CRISPR's first 10 sources
+async function entitytopics() {
+  const list: Array<{ id: string; name: string }> = load("topics43.json");
+  const DIRECT: Record<string, string> = { institutions: "authorships.institutions.id", sources: "primary_location.source.id" };
+  const OWN: Record<string, string> = { institutions: "authorships.institutions.lineage", sources: "primary_location.source.id" };
+  const top = async (t: string, kind: string, field: string, n: number) => {
+    const g = await api("works", { filter: `topics.id:${t}${kind === "sources" ? ",primary_location.source.type:journal" : ""}`, group_by: field, per_page: String(n) });
+    return (g.group_by ?? []).filter((x: any) => x.key && x.key !== "unknown").slice(0, n).map((x: any) => ({ id: String(x.key).split("/").pop()!, count: x.count as number }));
+  };
+  const jobs = list.flatMap((t) => (["institutions", "sources"] as const).map((kind) => ({ t, kind })));
+  const rows = await pool(jobs, 6, async ({ t, kind }) => {
+    const [direct, own, r] = await Promise.all([
+      top(t.id, kind, DIRECT[kind]!, 10),
+      top(t.id, kind, OWN[kind]!, 10),
+      call("search_entities", { entity_type: kind, topic_ids: [t.id], limit: 50, ...(kind === "sources" ? { type: "journal" } : {}) }),
+    ]);
+    const res: any[] = r.json?.results ?? [];
+    const ids = res.map((x) => x.id);
+    const first10 = new Set(ids.slice(0, 10));
+    const reach = direct.filter((x) => ids.includes(x.id)).length;
+    const agree = own.filter((x) => first10.has(x.id)).length;
+    const countOk = own.filter((x) => res.find((y) => y.id === x.id)?.works_in_topic === x.count).length;
+    return { t: t.id, kind, reach, of: direct.length, agree, countOk, ofOwn: own.length, top1: !!direct[0] && ids.includes(direct[0].id), err: r.isError ? r.text.slice(0, 120) : undefined };
+  });
+  const out: Record<string, any> = { set: "entitytopics" };
+  for (const kind of ["institutions", "sources"]) {
+    const rs = rows.filter((x) => x.kind === kind);
+    const sum = (k: "reach" | "of" | "agree" | "countOk" | "ofOwn") => rs.reduce((s, x) => s + x[k], 0);
+    out[kind] = { reach: sum("reach"), of: sum("of"), top1Missing: rs.filter((x) => !x.top1).length, top10Agree: sum("agree"), worksInTopicOk: sum("countOk"), ofOwn: sum("ofOwn"), errors: rs.filter((x) => x.err).length };
+    console.log(`entitytopics/${kind}: true top-10 in the tool's first 50 ${sum("reach")}/${sum("of")} (#1 missing for ${out[kind].top1Missing}/${rs.length} topics); first 10 = own-meaning top 10 ${sum("agree")}/${sum("ofOwn")}; works_in_topic = its count ${sum("countOk")}/${sum("ofOwn")}; errors ${out[kind].errors}`);
+    for (const x of rs.filter((x) => x.err).slice(0, 3)) console.log(`    ${x.t}: ${x.err}`);
+  }
+  const names = (j: any, n: number) => (j?.results ?? []).slice(0, n).map((x: any) => x.name);
+  const [amy, crispr, crisprSrc] = await Promise.all([
+    call("search_entities", { entity_type: "institutions", topic_ids: ["T11305"] }),
+    call("search_entities", { entity_type: "institutions", topic_ids: ["T10878"], limit: 20 }),
+    call("search_entities", { entity_type: "sources", topic_ids: ["T10878"] }),
+  ]);
+  out.mayoTop3 = names(amy.json, 3).includes("Mayo Clinic");
+  out.harvardMit = ["Harvard University", "Massachusetts Institute of Technology"].every((n) => names(crispr.json, 20).includes(n));
+  out.nature = names(crisprSrc.json, 10).includes("Nature");
+  console.log(`entitytopics/examples: Mayo Clinic in amyloidosis top 3 ${out.mayoTop3} (${names(amy.json, 5).join("; ")}); Harvard + MIT in CRISPR first 20 ${out.harvardMit}; Nature in CRISPR first 10 sources ${out.nature} (${names(crisprSrc.json, 10).join("; ")})`);
+  return out;
+}
+
+const SETS: Record<string, () => Promise<any>> = { bigauthors, cby, topics, lineage, entitytopics };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SETS);
 const summary: any[] = [];
 for (const s of wanted) summary.push(await SETS[s]!());

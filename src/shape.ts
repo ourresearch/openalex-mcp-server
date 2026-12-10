@@ -197,7 +197,8 @@ export function shapeWork(w: any, opts: ShapeWorkOptions = {}) {
 
 export type EntityKind = "authors" | "institutions" | "sources" | "topics" | "funders" | "publishers";
 
-export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTopicIds: string[] = []) {
+/** worksInTopicCount: an institution's or source's works on the requested topics, counted from the works (oxjob #3111). */
+export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTopicIds: string[] = [], worksInTopicCount?: number) {
   const common: Record<string, any> = {
     id: shortId(e.id),
     name: e.display_name ?? null,
@@ -246,6 +247,7 @@ export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTop
     case "institutions":
       return compact({
         ...common,
+        works_in_topic: worksInTopicCount,
         ror: e.ror ? String(e.ror).replace(/^https?:\/\/ror\.org\//i, "") : null,
         country: e.country_code ?? null,
         type: e.type ?? null,
@@ -262,6 +264,7 @@ export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTop
     case "sources":
       return compact({
         ...common,
+        works_in_topic: worksInTopicCount,
         type: e.type ?? null,
         issn_l: e.issn_l ?? null,
         publisher: e.host_organization_name ?? null,
