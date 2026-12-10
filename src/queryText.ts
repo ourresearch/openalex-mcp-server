@@ -13,7 +13,8 @@
  *                       "institution": {"id": "I...", "name": "..."}}   history: the chat's earlier turns, oldest first (last 6)
  *
  * 200: {text, route, oql, sort, note, confidence, count, preview, meta: {path, model, effort, turns, elapsed_ms, cost}}
- *   route "title" / "search_string": a pasted title or a Boolean search string, answered with no model (frontDoor.ts)
+ *   route "title" / "search_string": a pasted title or a Boolean search string, answered with no model (frontDoor.ts);
+ *     "title" also answers a citation's shorthand ("Tian 2023 (Food Chemistry)"), with meta.path "citation"
  *   route "id" / "name" / "keywords": an identifier, the full name of one institution, journal, funder or person, or
  *     plain keywords, answered with no model (plainInput.ts); never on a follow-up
  *   route "help_desk": a how-to with no subject, answered from help.openalex.org: {answer, link}, oql null (router.ts)
@@ -366,8 +367,9 @@ export function outcomeLine(
   const steps: Array<{ tool: string }> = meta.steps ?? [];
   const cut = (q: unknown, max = MAX_LOGGED_QUERY_CHARS) => (typeof q === "string" && q ? q.slice(0, max) : null);
   return {
-    // v 4 (1 Dec 2026): colo, and route "unavailable" with the model's refusal in error
-    event: "query_text", v: 4, status, route: body.route ?? null, ms, colo,
+    // v 4 (1 Dec 2026): colo, and route "unavailable" with the model's refusal in error; v 5 (10 Dec 2026): path, how
+    // the answer was made (model, help_desk, or a front-door route: "citation" answers under the route "title")
+    event: "query_text", v: 5, status, route: body.route ?? null, path: meta.path ?? null, ms, colo,
     error: cut(body.error ?? meta.model_error, 300), me: meta.me ?? null,
     user_id: account.userId, org_id: account.orgId,
     text: asked?.text ?? null, current_query: cut(asked?.currentQuery), oql: cut(body.oql), sort: body.sort ?? null,
@@ -402,7 +404,8 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   });
   if (door.path !== "model") {
     return reply(200, {
-      text: parsed.text, route: door.path, oql: door.oql, sort: null, note: door.note, confidence: null, count: door.preview.count ?? null,
+      // a citation's shorthand answers under the route "title", which clients already show as a query
+      text: parsed.text, route: door.path === "citation" ? "title" : door.path, oql: door.oql, sort: null, note: door.note, confidence: null, count: door.preview.count ?? null,
       preview: publicPreview(door.preview),
       meta: { path: door.path, model: null, effort: null, turns: 0, elapsed_ms: Date.now() - started, cost: { credits: 0, usd: 0 } },
     }, 0);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { doisOql, keywordsOk, listedDois, parseId, readName, sameName, type Candidate } from "../src/plainInput";
+import { abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, listedDois, parseId, readName, sameJournal, sameName, type Candidate } from "../src/plainInput";
 import { frontDoor, nearTitle, type Lookup } from "../src/frontDoor";
 
 describe("parseId", () => {
@@ -205,5 +205,61 @@ describe("DOIs with a label (oxjob #3093)", () => {
     expect(await frontDoor("Wimmer 2014, J Med Genet (doi 10.1136/jmedgenet-2014-102284)", noRun, { oa: fakeApi({}, 0, posts), followUp: true }))
       .toMatchObject({ path: "id", oql: "get works where DOI is 10.1136/jmedgenet-2014-102284", note: "The work with this DOI." });
     expect(await frontDoor("only open access", noRun, { oa: fakeApi({}, 100), followUp: true })).toEqual({ path: "model", tried: [] });
+  });
+});
+
+describe("citationShorthand", () => {
+  it("reads surname, year and journal as references write them", () => {
+    expect(citationShorthand("Tian 2023 (Food Chemistry)")).toEqual({ surname: "Tian", year: 2023, journal: "Food Chemistry" });
+    expect(citationShorthand("Xin et al., 2025, International Journal of Geomechanics")).toEqual({ surname: "Xin", year: 2025, journal: "International Journal of Geomechanics" });
+    expect(citationShorthand("Belous-Sergeeva, 2018, REPORTER OF THE PRIAZOVSKYI STATE TECHNICAL UNIVERSITY Section Economic sciences"))
+      .toMatchObject({ surname: "Belous-Sergeeva", year: 2018 });
+    expect(citationShorthand("Boiko, 2019, “International Humanitarian University Herald Jurisprudence”"))
+      .toEqual({ surname: "Boiko", year: 2019, journal: "International Humanitarian University Herald Jurisprudence" });
+    expect(citationShorthand("Almenräder et al., 2004, Pediatric Anesthesia")).toMatchObject({ surname: "Almenräder" });
+    expect(citationShorthand("van der Berg 2019 (Nature)")).toMatchObject({ surname: "van der Berg", journal: "Nature" });
+    expect(citationShorthand("Hsiao 2025 (J Mol Diagn)")).toMatchObject({ surname: "Hsiao", journal: "J Mol Diagn" });
+  });
+  it("leaves prose, plain names and keywords to the other routes", () => {
+    expect(citationShorthand("Smith 2020 Nature")).toBeNull();   // no parentheses or comma: prose
+    expect(citationShorthand("What has Cheng Xue published since 2024")).toBeNull();
+    expect(citationShorthand("kelp forests 2020 (review)")).toBeNull();   // lowercase: not a surname
+    expect(citationShorthand("Harvard University")).toBeNull();
+    expect(citationShorthand("Smith 2020 (papers since 2015?)")).toBeNull();
+  });
+  it("matches a journal's name with or without The, and writes one OQL for one or several journals", () => {
+    expect(sameJournal("Journal of Cell Biology", ["The Journal of Cell Biology"])).toBe(true);
+    expect(sameJournal("ACS Applied Materials & Interfaces", ["ACS Applied Materials & Interfaces"])).toBe(true);
+    expect(sameJournal("Cell", ["Cell Reports"])).toBe(false);
+    expect(abbreviates("J Mol Diagn", "Journal of Molecular Diagnostics")).toBe(true);
+    expect(abbreviates("Ann Surg Oncol", "Annals of Surgical Oncology")).toBe(true);
+    expect(abbreviates("J Mol Diagn", "Journal of Molecular Diagnostics and Therapy")).toBe(false);
+    expect(abbreviates("Mol Diagn", "Molecular Diagnosis & Therapy")).toBe(false);
+    expect(abbreviates("Food Chemistry", "Food Chemistry")).toBe(false);   // the name itself: sameJournal's
+    expect(abbreviationSearch("J Mol Diagn")).toBe("mol* diagn*");
+    const c = { surname: "Gunwal", year: 2022, journal: "International Journal of Health Sciences" };
+    expect(citationOql(c, ["S1"])).toBe('get works from 2022 in (S1) where byline has "Gunwal"');
+    expect(citationOql(c, ["S1", "S2"])).toBe('get works from 2022 where source is ((S1) or (S2)) and byline has "Gunwal"');
+  });
+});
+
+describe("frontDoor's citation route", () => {
+  const fs = { id: "https://openalex.org/S98026630", display_name: "Food Chemistry", works_count: 52632 };
+  const api = (count: number, posts: string[] = []): Lookup => ({
+    async get(path: string) { return path === "/sources" ? { results: [fs] } : { meta: { count: 0 }, results: [] }; },
+    async post(body: any) { posts.push(body.oql); return { meta: { count, x_query: { x_new_oql: body.oql } }, results: [{ id: "https://openalex.org/W1", display_name: "A work" }] }; },
+  });
+  it("answers a few works free, under the title route", async () => {
+    const posts: string[] = [];
+    expect(await frontDoor("Tian 2023 (Food Chemistry)", noRun, { oa: api(1, posts) })).toMatchObject({
+      path: "citation", oql: 'get works from 2023 in (S98026630) where byline has "Tian"',
+      note: "The paper with Tian in the byline in Food Chemistry in 2023." });
+    expect(posts).toEqual(['get works from 2023 in (S98026630) where byline has "Tian"']);
+  });
+  it("goes to the model when nothing or too much matches, and never runs on a follow-up", async () => {
+    for (const n of [98, 0]) expect(await frontDoor("Tian 2023 (Food Chemistry)", noRun, { oa: api(n) })).toEqual({ path: "model", tried: ["citation"] });
+    const posts: string[] = [];
+    await frontDoor("Tian 2023 (Food Chemistry)", noRun, { oa: api(1, posts), followUp: true });
+    expect(posts).toEqual([]);
   });
 });

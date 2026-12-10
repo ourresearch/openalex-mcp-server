@@ -7,8 +7,8 @@
 
 import { titleWords } from "./text";
 import {
-  REQUEST, doisOql, keywordsOk, kindWord, listedDois, parseId, readName, sameName, sameWords, worksOf,
-  type Candidate, type IdKind, type NameReading, type OrgKind, type ParsedId,
+  REQUEST, abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, kindWord, listedDois, parseId, readName, sameJournal, sameName,
+  sameWords, worksOf, type Candidate, type CitationShorthand, type IdKind, type NameReading, type OrgKind, type ParsedId,
 } from "./plainInput";
 import type { OpenAlexLike } from "./chat";
 import { queryEcho } from "./oql";
@@ -168,7 +168,7 @@ function tokenize(s: string, notes: Set<string>): Tok[] | null {
  */
 function isReference(text: string, s: string): boolean {
   return /^\s*authors?\s*:/im.test(text)
-    || /^\p{Lu}[\p{L}'-]+(?:\s+et al\.?)?,?\s+(?:19|20)\d{2}\b/u.test(s)
+    || /^\p{Lu}[\p{L}'-]+(?:\s+et al\.?)?,?\s+(?:19|20)\d{2}\b/u.test(s) || citationShorthand(s) !== null
     || (!/\p{Ll}/u.test(s) && !/["()]/.test(s));
 }
 
@@ -359,7 +359,7 @@ export function nearTitle(candidate: string, title: string | null | undefined): 
 export const titleWordsOql = (candidate: string) => `get works with (${titleContent(candidate).join(" ")}) in the title`;
 
 export type FrontDoor<P> =
-  | { path: "title" | "search_string" | "id" | "name" | "keywords"; oql: string; preview: P | TitlePreview; note: string }
+  | { path: "title" | "citation" | "search_string" | "id" | "name" | "keywords"; oql: string; preview: P | TitlePreview; note: string }
   | { path: "model"; tried: string[] };
 
 const SEARCHED: Record<SearchField, string> = {
@@ -410,6 +410,12 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     }
   }
   const oa = opts.followUp ? undefined : opts.oa;
+  // a citation's shorthand ("Tian 2023 (Food Chemistry)", "Xin et al., 2025, International Journal of Geomechanics"):
+  // the few works with that surname in the byline, in that journal, that year (#3093: the model searched the surname
+  // as a word on 2 of 5 tries). Not on a follow-up, whose words edit the page ("More 2020 (PLoS ONE)"). A miss goes
+  // straight to the model: with a year in it, no title, name or keyword route can answer it.
+  const cite = citationShorthand(text);
+  if (oa && cite) return (await lookupCitation<P>(oa, cite)) ?? { path: "model", tried: [...tried, "citation"] };
   const t = titleCandidate(text);
   const b = booleanSearch(text);
   // names (and a sure name's works), keywords and the title's words are looked up beside the title, so none waits on
@@ -537,6 +543,38 @@ async function lookupId<P>(oa: Lookup, id: ParsedId): Promise<FrontDoor<P> | nul
   if (!p.ok || (id.fromLink && !p.count)) return null;   // a link whose DOI we misread: the model reads the link
   const note = p.count ? `${ID_NOTE[id.kind]} ${id.scheme}.` : `Nothing in OpenAlex has this ${id.scheme}.`;
   return { path: "id", oql: p.canonical ?? oql, preview: p, note };
+}
+
+/** At most this many works answer a citation's shorthand: a list small enough to read ("Li 2024 (Microbial Pathogenesis)",
+ * 126 works with a Li in the byline, goes to the model). */
+const MAX_CITATION_HITS = 20;
+
+/** The works a citation's shorthand names, when its journal is found by name and a few works match; else null. */
+async function lookupCitation<P>(oa: Lookup, c: CitationShorthand): Promise<FrontDoor<P> | null> {
+  const select = "id,display_name,alternate_titles,abbreviated_title,works_count";
+  const sources = (params: Record<string, string | number>) => oa.get("/sources", { ...params, select })
+    .then((d: any) => (Array.isArray(d?.results) ? d.results : []), () => null);
+  const names = (x: any): string[] => [x.display_name, ...[x.alternate_titles, x.abbreviated_title].flat()].filter(Boolean);
+  const found = await sources({ search: c.journal, per_page: 10 });
+  if (!found) return null;
+  let named: any[] = found.filter((x: any) => sameJournal(c.journal, names(x)));
+  const q = named.length ? null : abbreviationSearch(c.journal);
+  if (q) {
+    // an abbreviation ("J Mol Diagn"): shortcut while sources' abbreviated_title is empty (search finds nothing for it);
+    // once it holds ISO 4 / NLM abbreviations, the search above finds them and this second call can go
+    named = ((await sources({ filter: `display_name.search:${q}`, per_page: 25 })) ?? [])
+      .filter((x: any) => names(x).some((n) => abbreviates(c.journal, n)));
+  }
+  // a name several sources share (a journal and its old record): all of them, the biggest first
+  named = named.sort((a, b) => (b.works_count ?? 0) - (a.works_count ?? 0)).slice(0, 5);
+  const ids = named.map((x) => String(x.id ?? "").split("/").pop()!).filter(Boolean);
+  if (!ids.length) return null;
+  const oql = citationOql(c, ids);
+  const p = await runQuick(oa, oql);
+  if (!p.ok || !p.count || p.count > MAX_CITATION_HITS) return null;
+  const where = `${named[0].display_name} in ${c.year}`;
+  const note = `${p.count === 1 ? "The paper" : `The ${p.count} works`} with ${c.surname} in the byline in ${where}.`;
+  return { path: "citation", oql: p.canonical ?? oql, preview: p, note };
 }
 
 /** Longer input isn't looked up as a name (a journal's full name runs to 13 words); a person's, from 2 to 6 words. */

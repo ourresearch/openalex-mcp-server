@@ -159,7 +159,7 @@ describe("handle", () => {
     expect(lines).toHaveLength(3);
     for (const l of lines) expect(l).not.toMatch(/k123|secret|Bearer|Kansas|I146416000/i);
     const [ok, none, bad] = lines.map((l) => JSON.parse(l));
-    expect(ok).toMatchObject({ event: "query_text", v: 4, colo: null, status: 200, error: null, me: null, route: "query", follow_up: true, history: 1, words: 7, tries: 1,
+    expect(ok).toMatchObject({ event: "query_text", v: 5, path: "model", colo: null, status: 200, error: null, me: null, route: "query", follow_up: true, history: 1, words: 7, tries: 1,
       count: 5559, confidence: 0.874, shape: "list", user_id: "user-abc", org_id: null,
       text: "open access articles about coffee and health", current_query: "get works about coffee", oql: SUBMIT.input.oql });
     expect(ok.credits).toBeGreaterThan(0);
@@ -184,7 +184,7 @@ describe("handle", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("X-Credits-Cost")).toBe("0");
     expect(await res.json()).toMatchObject({ route: "unavailable", oql: null, note: REFUSED_HERE_NOTE });
-    expect(JSON.parse(lines[0])).toMatchObject({ v: 4, status: 200, route: "unavailable", colo: "HKG", credits: 0 });
+    expect(JSON.parse(lines[0])).toMatchObject({ v: 5, status: 200, route: "unavailable", colo: "HKG", credits: 0 });
     expect(JSON.parse(lines[0]).error).toMatch(/^The model call failed: 403 .*forbidden/);
     const denied = refusal({ type: "error", error: { type: "permission_error", message: "Your key does not have access to this model." } });
     expect((await handle(post({ text: "papers on coffee and sleep in older adults" }), { OPENALEX_API_BASE: BASE }, { anthropic: denied, openalex: fakeOpenAlex(), guide: "G", route: DATA })).status).toBe(502);
@@ -391,7 +391,7 @@ describe("my works (#1494)", () => {
     expect(res.status).toBe(200);
     expect(textOf(mine.requests[0].messages[0].content)).toContain("[Ann Lee](A5000000001)");
     expect(mine.requests[0].system[0].text).not.toContain("A5000000001");   // the cached system prompt stays the same for all
-    expect(JSON.parse(lines[0])).toMatchObject({ v: 4, me: "profile" });
+    expect(JSON.parse(lines[0])).toMatchObject({ v: 5, me: "profile" });
 
     const other = fakeAnthropic([[SUBMIT]]);
     seenUrls.length = 0;

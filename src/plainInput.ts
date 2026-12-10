@@ -139,6 +139,70 @@ export function listedDois(text: string): string[] | null {
 /** The OQL for the works with these DOIs. */
 export const doisOql = (dois: string[]) => `get works where DOI is ${dois.length === 1 ? dois[0] : `(${dois.join(" or ")})`}`;
 
+// ---- a citation's shorthand ------------------------------------------------------------------------------------
+
+/** A paper named the way a reference list or a colleague names it: first author's surname, year, journal. */
+export interface CitationShorthand { surname: string; year: number; journal: string }
+
+/** Lowercase name particles before a surname ("van der Berg", "de Souza"). */
+const PARTICLE = String.raw`(?:van|von|der|den|de|del|della|di|da|das|dos|du|la|le|ter|ten)`;
+/** One word of a surname: a capital (or a script without case) first ("DeClue", "Mata-Campuzano", "O'Brien"). */
+const SURNAME_WORD = String.raw`[\p{Lu}\p{Lo}][\p{L}\p{M}'’-]*`;
+/**
+ * "Surname YEAR (Journal)", "Surname et al., YEAR, Journal", "Surname, YEAR, Journal": the journal set off by
+ * parentheses or a comma, as references write it ("Smith 2020 Nature" is left to the model, like any prose).
+ */
+const YEAR = String.raw`(?:1[89]|20)\d\d`;
+const SHORTHAND = new RegExp(
+  String.raw`^(?<s>(?:${PARTICLE}\s+){0,2}${SURNAME_WORD}(?:\s+${SURNAME_WORD})?)(?:\s+et\s+al\.?)?\s*,?\s*` +
+  String.raw`(?:\((?<py>${YEAR})\)|(?<y>${YEAR}))\s*(?:\((?<jp>[^()]+)\)|[,.]\s*(?<j>[^()]+?))\s*\.?$`, "u");
+/** A journal's full name runs to about 15 words. */
+const MAX_JOURNAL_WORDS = 15;
+
+/** The whole input as a citation's shorthand, or null. */
+export function citationShorthand(text: string): CitationShorthand | null {
+  const m = text.trim().match(SHORTHAND);
+  if (!m?.groups) return null;
+  const journal = (m.groups.jp ?? m.groups.j ?? "").replace(/^[\s"“”'‘’«»]+|[\s"“”'‘’«».]+$/g, "");
+  const words = titleWords(journal);
+  if (!words.length || words.length > MAX_JOURNAL_WORDS || /\d{4}|[?？]/.test(journal)) return null;
+  return { surname: m.groups.s, year: Number(m.groups.py ?? m.groups.y), journal };
+}
+
+/** A journal's name as typed is one of its names, with or without a leading "The". */
+export function sameJournal(typed: string, names: Array<string | null | undefined>): boolean {
+  const noThe = (s: string) => s.replace(/^\s*the\s+/i, "");
+  return sameName(noThe(typed), names.map((n) => n && noThe(n)));
+}
+
+/** Words a journal abbreviation leaves out ("J Mol Diagn" for "Journal of Molecular Diagnostics"). */
+const JOURNAL_STOP = new Set(["of", "the", "and", "for", "in", "on", "de", "la", "le", "des", "du", "der", "und", "y", "et"]);
+
+/**
+ * The typed name abbreviates this journal's name the way reference lists do (NLM, ISO 4): each word starts the
+ * journal's word in the same place, the small words left out ("J Mol Diagn", "Ann Surg Oncol", "Food Chem").
+ */
+const journalWords = (s: string) => titleWords(s).filter((w) => !JOURNAL_STOP.has(w));
+
+export function abbreviates(typed: string, name: string): boolean {
+  const t = journalWords(typed);
+  const n = journalWords(name);
+  return t.length >= 2 && t.length === n.length && t.every((w, i) => n[i].startsWith(w)) && t.some((w, i) => w !== n[i]);
+}
+
+/** The search that finds a journal by its abbreviation: each word of 3+ letters as a prefix ("Mol* Diagn*"); null with none. */
+export function abbreviationSearch(typed: string): string | null {
+  const words = journalWords(typed).filter((w) => w.length >= 3);
+  return words.length ? words.map((w) => `${w}*`).join(" ") : null;
+}
+
+/** The works with this surname in the byline, in one of these journals, that year. */
+export function citationOql(c: CitationShorthand, sourceIds: string[]): string {
+  return sourceIds.length === 1
+    ? `get works from ${c.year} in (${sourceIds[0]}) where byline has "${c.surname}"`
+    : `get works from ${c.year} where source is (${sourceIds.map((s) => `(${s})`).join(" or ")}) and byline has "${c.surname}"`;
+}
+
 // ---- plain keywords --------------------------------------------------------------------------------------------
 
 /**
