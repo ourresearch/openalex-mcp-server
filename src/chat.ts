@@ -294,6 +294,18 @@ export const MAX_ASK_CHARS = 300;
 export const BARE_LIST_MESSAGE =
   "That doesn't say what to look for. Name an author, topic, journal or institution (for your own works, your name or ORCID).";
 
+/**
+ * Worked examples for the newest question: other people's questions like it, with queries that answered them. They go
+ * into the user turn (the cached system prompt stays the same for everyone) and never into the person's typed words,
+ * so the search-word rule still refuses a word only an example used.
+ */
+export function examplesContext(examples: string | null | undefined): string {
+  if (!examples?.trim()) return "";
+  return `(Worked examples: questions other people asked that resemble this one, each with a query that answered it well. ` +
+    `Use them as patterns for the query's shape, entities and order only; they are not this person's question, and ` +
+    `their search words are not this person's words.\n${examples.trim()})\n\n`;
+}
+
 /** Earlier turns as context for the newest question (the page's chat history, #1744). */
 export function historyContext(history: Turn[] | null | undefined): string {
   if (!history?.length) return "";
@@ -314,6 +326,8 @@ function userTexts(messages: Anthropic.MessageParam[]): string[] {
  */
 export async function runChat(
   deps: { anthropic: AnthropicLike; openalex: OpenAlexLike; guide?: string; effort?: string; model?: string;
+    /** Worked examples for this question (questions like it, with queries that answered them), shown before it. */
+    examples?: string;
     /** Stops the agent between steps (and its model call in flight): the caller found the question isn't for it. */
     signal?: AbortSignal },
   input: ChatInput,
@@ -325,7 +339,7 @@ export async function runChat(
     await emit({ type: "error", message: "The conversation must end with the person's question." });
     return { cost_usd: 0, answered: false };
   }
-  const before = meContext(input.me) + historyContext(input.history);
+  const before = meContext(input.me) + examplesContext(deps.examples) + historyContext(input.history);
   const after = input.currentQuery ? `\n\n${pageQueryNote(input.currentQuery)}` : "";
   if (before || after) {
     // Context for a follow-up, around the newest user turn only (earlier turns stay exactly as returned).

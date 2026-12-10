@@ -52,6 +52,9 @@ export interface QueryWriterEnv {
   /** A follow-up (the page already shows a query): its own model and effort, for speed; unset = the agent's. */
   FOLLOWUP_MODEL?: string;
   FOLLOWUP_EFFORT?: string;
+  /** The help desk's model and effort; unset = HELP_MODEL, HELP_EFFORT (router.ts). */
+  HELP_MODEL?: string;
+  HELP_EFFORT?: string;
   /** The price as a multiple of our model cost; unset = PRICE_MULTIPLIER. A wrangler var, so it can come down without code. */
   PRICE_MULTIPLIER?: string;
   /**
@@ -284,7 +287,7 @@ async function runAgent(deps: Parameters<typeof runChat>[0], parsed: QueryTextRe
   return run;
 }
 
-type Deps = { anthropic?: any; openalex?: any; fetchImpl?: typeof fetch; guide?: string; route?: (text: string, currentQuery: string | null) => Promise<RouteResult> };
+type Deps = { anthropic?: any; openalex?: any; fetchImpl?: typeof fetch; guide?: string; examples?: string; route?: (text: string, currentQuery: string | null) => Promise<RouteResult> };
 
 /**
  * One question to one answer. Exported for tests; the deps default to the real clients. `log`, when given (the Worker
@@ -418,7 +421,7 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   const multiplier = multiplierOf(env);
   const routing = deps.route ? deps.route(parsed.text, parsed.currentQuery) : routeQuestion(anthropic, parsed.text, parsed.currentQuery);
   const me = await mePending;   // the router never needs it
-  const agent = (signal?: AbortSignal) => runAgent({ anthropic, openalex, guide: deps.guide, effort, model, signal }, parsed, started, me);
+  const agent = (signal?: AbortSignal) => runAgent({ anthropic, openalex, guide: deps.guide, examples: deps.examples, effort, model, signal }, parsed, started, me);
   const stop = new AbortController();
   const first = agent(stop.signal);
   const routed = await routing;
@@ -427,14 +430,15 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   if (routed.route === "help_desk") {
     stop.abort();
     preUsd += (await first).costUsd;   // what the stopped agent spent before it stopped
-    const help = await helpDesk(anthropic, parsed.text, deps.fetchImpl ?? fetch);
+    const helpModel = env.HELP_MODEL || HELP_MODEL, helpEffort = env.HELP_EFFORT || HELP_EFFORT;
+    const help = await helpDesk(anthropic, parsed.text, deps.fetchImpl ?? fetch, helpModel, helpEffort);
     preUsd += help.costUsd;
     if (help.text) {
       const cost = costOf(preUsd, multiplier);
       return reply(200, {
         text: parsed.text, route: "help_desk", answer: help.text, link: help.link || null, oql: null, sort: null, note: null,
         confidence: null, count: null, preview: null,
-        meta: { path: "help_desk", model: HELP_MODEL, effort: HELP_EFFORT, turns: help.turns, elapsed_ms: Date.now() - started, cost },
+        meta: { path: "help_desk", model: helpModel, effort: helpEffort, turns: help.turns, elapsed_ms: Date.now() - started, cost },
       }, cost.credits);
     }
     run = await agent();

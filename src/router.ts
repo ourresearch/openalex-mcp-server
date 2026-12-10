@@ -136,7 +136,8 @@ function helpLink(raw: unknown): string {
  * Shortcut: a second hand-written tool loop beside chat.ts runChat (they force the last turn differently); extract a
  * shared loop if a third appears.
  */
-export async function helpDesk(anthropic: AnthropicLike, question: string, fetchImpl: typeof fetch = fetch): Promise<HelpAnswer> {
+export async function helpDesk(anthropic: AnthropicLike, question: string, fetchImpl: typeof fetch = fetch,
+  model: string = HELP_MODEL, effort: string = HELP_EFFORT): Promise<HelpAnswer> {
   let costUsd = 0;
   const fail = (error: string, turns: number): HelpAnswer => ({ text: "", link: "", costUsd, turns, error });
   let index: string;
@@ -150,17 +151,17 @@ export async function helpDesk(anthropic: AnthropicLike, question: string, fetch
     let res: any;
     try {
       res = await anthropic.messages.create({
-        model: HELP_MODEL, max_tokens: 8000,
+        model, max_tokens: 8000,
         system: [{ type: "text", text: HELP_PROMPT + index, cache_control: { type: "ephemeral" } }],
         tools: HELP_TOOLS as any,
         tool_choice: turn === HELP_MAX_TURNS - 1 ? { type: "tool", name: "answer" } : { type: "auto" },
         messages,
-        output_config: { effort: HELP_EFFORT },
+        output_config: { effort },
       } as any);
     } catch (e: any) {
       return fail(`The model call failed: ${e?.message ?? e}`, turn);
     }
-    costUsd += priceOf(HELP_MODEL, res.usage ?? {});
+    costUsd += priceOf(model, res.usage ?? {});
     messages.push({ role: "assistant", content: res.content });
     const uses = (res.content ?? []).filter((b: any) => b.type === "tool_use");
     const done = uses.find((b: any) => b.name === "answer");
