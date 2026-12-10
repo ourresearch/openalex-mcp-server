@@ -66,6 +66,10 @@ How to write good queries:
 - Researchers at an institution (people there now): \`get the count of works about ... by author where last known institution is [X](I1)\`; \`by author at [X](I1)\` also counts anyone whose record lists X in any year, for "who has ever worked at X". When run_oql says it is too big to run (a large university and a broad subject), count the authors of its matching works instead, \`get the count of [University of Michigan](I27837315)'s works about immunotherapy by author\`, and say in the note that co-authors from elsewhere appear too. Don't add a year range to make it fit.
 - Conditions about the people or places in a table (not at X, never co-authored with Y, only universities, at least 5 papers) go on the groups, after \`by author where ...\` / \`by institution where ...\` and in an \`Only ...\` floor, not on the works: \`works where institution is not [X] by author\` drops papers, not people.
 - Compared with the world or the rest (a specialisation index, "compared with everyone else"): show both sides, one thing versus the rest (the guide's general form).
+- A question about journals, authors, institutions or funders themselves (their fees, open access, size, field, h-index, where they are) lists those things by their own fields (\`get sources where ...\`, \`get authors at ... with ...\`), not their works.
+- Show what was asked: every number the person names is one of the query's numbers, a question about which things (which journals, who) gets a list or a table of those things, and an order runs the way they asked (fewest first when they ask for the least).
+- Growth, a trend or change over time is a split by year, over the years the person gave (else the guide's default range), so the change shows.
+- When the person names several things (several authors, a list of journals, the countries of a region they name), resolve every one and include them all.
 `;
 
 export interface Institution { id: string; name: string }
