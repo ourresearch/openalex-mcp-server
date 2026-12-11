@@ -21,7 +21,7 @@ export function authorShort(id: string | null | undefined): string | null {
  * website's "https://openalex.org/works/W1" all give "W1". Anything left that isn't an id is refused after this.
  */
 function stripOpenAlex(input: string): string {
-  return input.trim().replace(/^openalex:/i, "").replace(/^https?:\/\/openalex\.org\/(?:(?:works|authors|institutions|sources|topics|funders|publishers)\/)?/i, "");
+  return input.trim().replace(/^openalex:/i, "").replace(/^https?:\/\/openalex\.org\/(?:(?:works|authors|institutions|sources|topics|funders|publishers|clinical-trials)\/)?/i, "");
 }
 
 /**
@@ -72,7 +72,7 @@ export function normalizeWorkId(input: string): string | null {
   return null;
 }
 
-export type EntityType = "authors" | "institutions" | "sources" | "topics" | "funders" | "publishers";
+export type EntityType = "authors" | "institutions" | "sources" | "topics" | "funders" | "publishers" | "clinical-trials";
 
 export const ENTITY_PREFIX: Record<EntityType, string> = {
   authors: "A",
@@ -81,7 +81,14 @@ export const ENTITY_PREFIX: Record<EntityType, string> = {
   topics: "T",
   funders: "F",
   publishers: "P",
+  "clinical-trials": "R",
 };
+
+/**
+ * A trial registry number the API resolves at /clinical-trials/{id} (oxjob #3262): bare (NCT01131676, ISRCTN50189673,
+ * a EudraCT 2020-001113-21) or with its registry key (nct:NCT01131676). One path segment: no "/" or space.
+ */
+const REGISTRY_NUMBER_RE = /^(?:[a-z_]+:)?[A-Za-z0-9][A-Za-z0-9._-]{3,60}$/i;
 
 /** `<namespace>:<value>` external ids the API resolves at /{entity}/{id}; the value has no "/", so it stays one path segment. */
 const EXTERNAL_ID_RE = /^(?:mag|orcid|ror|grid|issn|issn_l|wikidata|scopus|fatcat|crossref):[a-z0-9._-]+$/i;
@@ -114,6 +121,7 @@ export function normalizeEntityId(entity: EntityType, input: string): string | n
   if (WIKIDATA_ENTITIES.includes(entity) && wikidata) return "wikidata:" + wikidata[1].toUpperCase();
   // ISSN
   if (entity === "sources" && /^\d{4}-\d{3}[\dX]$/i.test(s)) return "issn:" + s.toUpperCase();
+  if (entity === "clinical-trials") return REGISTRY_NUMBER_RE.test(s) ? s : null;
   if (EXTERNAL_ID_RE.test(s)) return s;
   return null;
 }
@@ -135,6 +143,7 @@ const ENTITY_ID_FORMS: Record<EntityType, string> = {
   topics: "an OpenAlex topic ID (T10102)",
   funders: "an OpenAlex funder ID (F…)",
   publishers: "an OpenAlex publisher ID (P…)",
+  "clinical-trials": "an OpenAlex clinical trial ID (R…) or a registry number (NCT01131676, nct:NCT01131676, ISRCTN50189673, a EudraCT number)",
 };
 
 /** A built path must never carry a "." or ".." segment: URL parsing would resolve it into another API path (#1762). */

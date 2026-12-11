@@ -58,8 +58,8 @@ Tools:
 - read_reviews: the reviews linked to a work, with the text of each open one, so you can weigh a paper with its reviews.
 - resolve_references: check a list of citations (DOIs, PMIDs, or free-text references) against OpenAlex; reports whether each exists and what it matched. Use it to verify bibliographies.
 - list_citations: papers citing a work, the works it references, or related works.
-- search_entities: find authors, institutions, sources (journals), topics, funders or publishers by name and/or filters. Resolve names to IDs before filtering works by ID. Also the expert-finding tool: authors currently at an institution working on a topic (institution_ids + topic_ids).
-- get_entity: full profile for an author, institution, source, topic, funder or publisher. Free.
+- search_entities: find authors, institutions, sources (journals), topics, funders, publishers or clinical trials by name and/or filters. Resolve names to IDs before filtering works by ID. Also the expert-finding tool: authors currently at an institution working on a topic (institution_ids + topic_ids).
+- get_entity: full profile for an author, institution, source, topic, funder, publisher or clinical trial (by R id or registry number such as NCT01131676). Free.
 - group_works: count works along one dimension (author, institution, country, source, year, topic, type, OA status…). Answers "who publishes most on X", "how has X grown", "which journals".
 - analyze_works: one-call profile of any set of works (an institution's output, a funder's portfolio, a topic): totals, open-access share, top-cited share, trend by year, and top fields, topics, institutions, countries, sources, funders and authors.
 - calculate_works: an OQL calculation (get works where ...; then, group those works by ...; finally, summarize using ...; or one row per thing: get authors at [UBC](I141945490) since 2022 who published works where ...; then, summarize each author using ...): split a set of works by up to three fields, named values, searches, conditions or bins, and calculate counts, means, medians, sums, percents and shares, with a summary for the whole set and each split on its own. Answers "compare MIT, Stanford and Harvard on CRISPR output and impact", "open-access share by year for Kenya", "authors with more than 10 kelp papers and an h-index above 20".
@@ -95,7 +95,7 @@ Reviews: a review (a peer review, an eLife assessment, a book review, an AI agen
 
 Retracted and pulled works: OpenAlex marks works their publisher, host or authors retracted, withdrew or removed as pulled (is_pulled; retracted works, is_retracted, are one kind). The API's default view leaves pulled works out of every list, search, count and calculation, and so does every tool here, saying so (pulled_works); pass include_pulled=true to include them (include_retracted is a deprecated alias). An OQL clause on retracted or pulled brings pulled works back and then filters them itself: retracted is (true) lists retractions, and retracted is (false) keeps the withdrawn and removed ones in. get_work and resolve_references never hide: a retracted or pulled work comes back with is_retracted / is_pulled: true and a warning as its first fields. Profile-curation views (for_author, find_candidate_works) include pulled works because a profile should be complete. Never present a retracted or withdrawn work as valid evidence; when one appears, tell the user.
 
-IDs: works W…, authors A…, sources S…, institutions I…, topics T…, funders F…, publishers P…. Any tool accepts the bare ID or the https://openalex.org/… URL. Link to works with openalex_url or https://doi.org/<doi>.
+IDs: works W…, authors A…, sources S…, institutions I…, topics T…, funders F…, publishers P…, clinical trials R…. Any tool accepts the bare ID or the https://openalex.org/… URL. Link to works with openalex_url or https://doi.org/<doi>.
 
 ---
 `;
@@ -655,14 +655,14 @@ export function createServer(ctx: ServerContext): McpServer {
   // -------------------------------------------------------------------------
   // search_entities
   // -------------------------------------------------------------------------
-  const entityEnum = z.enum(["authors", "institutions", "sources", "topics", "funders", "publishers"]);
+  const entityEnum = z.enum(["authors", "institutions", "sources", "topics", "funders", "publishers", "clinical-trials"]);
 
   server.registerTool(
     "search_entities",
     {
-      title: "Search authors, institutions, sources, topics, funders, publishers",
+      title: "Search authors, institutions, sources, topics, funders, publishers, clinical trials",
       description:
-        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers. " +
+        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers, clinical-trials (registered trials from ClinicalTrials.gov and other registries; the query matches titles, acronyms, conditions, interventions and registry numbers; narrow with country or raw_filter such as phases.id:phase-3, status.id:recruiting, interventions.type.id:drug, start_year:>2019). " +
         "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), the institutions or journals with the most works on a topic (institutions or sources + topic_ids: ranked by their works on it, works_in_topic), institutions of a type in a country. " +
         "Author results include current institutions, h-index and top topics so the right person can be picked when names collide.",
       inputSchema: {
@@ -670,7 +670,7 @@ export function createServer(ctx: ServerContext): McpServer {
         query: z.string().max(500).optional().describe("Name or partial name, e.g. \"Jennifer Doudna\", \"MIT\", \"Nature Communications\", \"CRISPR\". Optional when filters are given."),
         institution_ids: z.array(z.string()).optional().describe("authors: current institution (includes child institutions). institutions: restrict to these or their children."),
         topic_ids: z.array(z.string()).optional().describe("Topics (T…), meaning works carrying any of them among any of their topics (the any_topic_ids meaning in the works tools, not their primary-topic topic_ids). authors: only those with these among their topics; works_in_topic counts those works. institutions/sources: ranked by their works on these topics, counted from the works as group_works counts (an institution with its sub-units; a source as the works' primary source), most first unless sort says otherwise; works_in_topic is that count; the 200 with the most are ranked."),
-        country: z.string().length(2).optional().describe("ISO country code: authors (current institution), institutions, sources, funders, publishers."),
+        country: z.string().length(2).optional().describe("ISO country code: authors (current institution), institutions, sources, funders, publishers, clinical-trials (a country with a trial site)."),
         type: z.string().max(40).optional().describe("institutions: education, healthcare, company, government, nonprofit, facility, funder, archive, other. sources: journal, repository, conference, ebook platform, book series."),
         has_orcid: z.boolean().optional().describe("authors: only profiles with an ORCID."),
         is_oa: z.boolean().optional().describe("sources: only fully open-access venues."),
@@ -710,6 +710,7 @@ export function createServer(ctx: ServerContext): McpServer {
         if (cc) {
           if (kind === "authors") f.push(`last_known_institutions.country_code:${cc}`);
           else if (kind === "publishers") f.push(`country_codes:${cc}`);
+          else if (kind === "clinical-trials") f.push(`countries:${cc}`);
           else if (kind === "topics") return fail("country does not apply to topics.");
           else f.push(`country_code:${cc}`);
           if (kind === "sources") wf.push(`primary_location.source.country_code:${cc}`);
@@ -735,9 +736,13 @@ export function createServer(ctx: ServerContext): McpServer {
           wf.push(`primary_location.source.is_in_doaj:${args.is_in_doaj}`);
         }
         if (args.max_apc_usd !== undefined) { if (kind !== "sources") return fail("max_apc_usd applies to sources only."); f.push(`apc_usd:<${args.max_apc_usd + 1}`); }
-        if (args.min_works_count) f.push(`works_count:>${args.min_works_count - 1}`);
+        const trials = kind === "clinical-trials";
+        if (args.min_works_count) {
+          if (trials) return fail("min_works_count does not apply to clinical-trials.");
+          f.push(`works_count:>${args.min_works_count - 1}`);
+        }
         if (args.min_h_index) {
-          if (kind === "topics") return fail("min_h_index does not apply to topics.");
+          if (kind === "topics" || trials) return fail(`min_h_index does not apply to ${kind}.`);
           f.push(`summary_stats.h_index:>${args.min_h_index - 1}`);
         }
         if (args.raw_filter?.trim()) f.push(args.raw_filter.trim());
@@ -774,7 +779,10 @@ export function createServer(ctx: ServerContext): McpServer {
             results,
           }));
         }
-        const sort = sortKey === "relevance" ? (query ? undefined : "works_count:desc") : sortKey === "h_index" ? "summary_stats.h_index:desc" : `${sortKey}:desc`;
+        if (trials && (sortKey === "works_count" || sortKey === "h_index") && args.sort) return fail(`sort ${sortKey} does not apply to clinical-trials: use relevance or cited_by_count.`);
+        // Trials without a name keep their own default order (most cited, then newest registration).
+        const sort = trials ? (sortKey === "cited_by_count" ? "cited_by_count:desc" : undefined)
+          : sortKey === "relevance" ? (query ? undefined : "works_count:desc") : sortKey === "h_index" ? "summary_stats.h_index:desc" : `${sortKey}:desc`;
         const data = await client.get<ListResponse>(`/${kind}`, {
           search: query || undefined,
           filter: f.length ? f.join(",") : undefined,
@@ -784,7 +792,9 @@ export function createServer(ctx: ServerContext): McpServer {
         });
         const topicIds = idList(args.topic_ids);
         const results = data.results.map((e) => shapeEntity(kind, e, false, topicIds));
-        return ok(compact({ entity_type: kind, query: query ?? null, filter: f.length ? f.join(",") : null, ...queryEcho(data), ...pagingInfo(data.meta, results.length), results }));
+        // No OQL echo for trials until OQL reads them: its reproduce_url would answer "unknown entity" (oxjob #3262).
+        const echo = trials ? {} : queryEcho(data);
+        return ok(compact({ entity_type: kind, query: query ?? null, filter: f.length ? f.join(",") : null, ...echo, ...pagingInfo(data.meta, results.length), results }));
       })()
   );
 
@@ -794,13 +804,13 @@ export function createServer(ctx: ServerContext): McpServer {
   server.registerTool(
     "get_entity",
     {
-      title: "Get author, institution, source, topic, funder or publisher",
+      title: "Get author, institution, source, topic, funder, publisher or clinical trial",
       description:
-        "Fetch the full profile of one non-work entity by OpenAlex ID, or by ORCID (authors), ROR (institutions), or ISSN (sources). " +
+        "Fetch the full profile of one non-work entity by OpenAlex ID, or by ORCID (authors), ROR (institutions), ISSN (sources), or registry number (clinical-trials: NCT01131676, nct:NCT01131676, ISRCTN…, a EudraCT number). " +
         "Includes works and citation counts, h-index, works/citations by year, top topics, affiliation history (authors), and identifiers.",
       inputSchema: {
         entity_type: entityEnum.describe("Which kind of entity the ID refers to."),
-        id: z.string().min(1).max(300).describe("OpenAlex ID (A5067184382, I27837315, S137773608, T10102, F…, P…), ORCID, ROR, or ISSN."),
+        id: z.string().min(1).max(300).describe("OpenAlex ID (A5067184382, I27837315, S137773608, T10102, F…, P…, R…), ORCID, ROR, ISSN, or a trial registry number."),
       },
       annotations: { title: "Get entity", ...READ_ONLY },
     },

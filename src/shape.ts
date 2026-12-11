@@ -195,7 +195,7 @@ export function shapeWork(w: any, opts: ShapeWorkOptions = {}) {
 // Other entities
 // ---------------------------------------------------------------------------
 
-export type EntityKind = "authors" | "institutions" | "sources" | "topics" | "funders" | "publishers";
+export type EntityKind = "authors" | "institutions" | "sources" | "topics" | "funders" | "publishers" | "clinical-trials";
 
 /** worksInTopicCount: an institution's or source's works on the requested topics, counted from the works (oxjob #3111). */
 export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTopicIds: string[] = [], worksInTopicCount?: number) {
@@ -309,7 +309,45 @@ export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTop
         homepage: full ? e.homepage_url ?? null : null,
         counts_by_year: countsByYear,
       });
+    case "clinical-trials":
+      return shapeTrial(e, full, common);
   }
+}
+
+const names = (xs: any[] | null | undefined, n: number) => (xs ?? []).slice(0, n).map((x: any) => x?.display_name).filter(Boolean);
+const sponsorName = (s: any) => s?.institution?.display_name ?? s?.raw_institution_name ?? null;
+
+/** A clinical trial (oxjob #3262): the registry facts a reader picks a trial by; `full` adds design, people and outcomes. */
+function shapeTrial(e: any, full: boolean, common: Record<string, any>) {
+  return compact({
+    id: common.id,
+    name: common.name,
+    acronym: e.acronym ?? null,
+    registration_number: e.registration_number ?? null,
+    status: e.status?.display_name ?? e.last_known_status?.display_name ?? null,
+    phases: names(e.phases, 5),
+    conditions: (e.conditions ?? []).slice(0, full ? 20 : 5),
+    interventions: (e.interventions ?? []).slice(0, full ? 20 : 5)
+      .map((i: any) => (i?.type?.display_name ? `${i.display_name} (${i.type.display_name})` : i?.display_name)).filter(Boolean),
+    lead_sponsor: sponsorName(e.lead_sponsor),
+    enrollment: e.enrollment ?? null,
+    start_date: e.start_date ?? null,
+    completion_date: e.completion_date ?? null,
+    results_posted_date: e.results_posted_date ?? null,
+    countries: (e.countries ?? []).slice(0, full ? 200 : 10),
+    sites_count: e.sites_count ?? null,
+    cited_by_count: common.cited_by_count,
+    relevance_score: common.relevance_score,
+    registry_ids: full ? e.ids ?? null : undefined,
+    scientific_title: full ? e.scientific_title ?? null : undefined,
+    study_designs: full ? names(e.study_designs, 10) : undefined,
+    collaborators: full ? (e.collaborators ?? []).slice(0, 20).map(sponsorName).filter(Boolean) : undefined,
+    primary_outcomes: full ? (e.primary_outcomes ?? []).slice(0, 10).map((o: any) => truncate(o?.measure, 300)).filter(Boolean) : undefined,
+    eligibility: full ? e.eligibility ?? null : undefined,
+    investigators: full ? (e.investigators ?? []).slice(0, 20).map((i: any) => i?.author?.display_name ?? i?.raw_author_name).filter(Boolean) : undefined,
+    doi: e.doi ?? null,
+    openalex_url: common.openalex_url,
+  });
 }
 
 // ---------------------------------------------------------------------------
