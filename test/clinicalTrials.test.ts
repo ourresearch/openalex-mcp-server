@@ -7,9 +7,11 @@ import { entityPath, InvalidIdError } from "../src/ids";
 // Clinical trials in search_entities and get_entity (oxjob #3262).
 const TRIAL = {
   id: "https://openalex.org/R1000112421", display_name: "BI 10773 (Empagliflozin) Cardiovascular Outcome Event Trial",
-  registration_number: "NCT01131676", acronym: null, status: { display_name: "Completed" }, phases: [{ display_name: "Phase 3" }],
+  registration_number: "NCT01131676", acronym: null, status: { display_name: "Completed" }, phases: [3], masking: 2,
   conditions: ["Diabetes Mellitus, Type 2"], interventions: [{ display_name: "BI 10773 low dose", type: { display_name: "Drug" } }],
-  lead_sponsor: { institution: { display_name: "Boehringer Ingelheim" }, raw_institution_name: "Boehringer Ingelheim" },
+  sponsors: [{ institution: null, raw_institution_name: "Eli Lilly and Company", is_lead: false },
+    { institution: { display_name: "Boehringer Ingelheim" }, raw_institution_name: "Boehringer Ingelheim", is_lead: true }],
+  secondary_ids: ["1245.25"], results_works_count: 1, results_works: ["https://openalex.org/W2146264128"],
   enrollment: 7064, start_date: "2010-07-01", countries: ["DE", "GB"], sites_count: 615, ids: { nct: "NCT01131676" },
 };
 
@@ -40,8 +42,9 @@ describe("clinical trials", () => {
     const { mcp, get } = await connect();
     const out = body(await mcp.callTool({ name: "get_entity", arguments: { entity_type: "clinical-trials", id: "NCT01131676" } }));
     expect(get.mock.calls[0][0]).toBe("/clinical-trials/NCT01131676");
-    expect(out).toMatchObject({ id: "R1000112421", registration_number: "NCT01131676", status: "Completed", phases: ["Phase 3"],
-      lead_sponsor: "Boehringer Ingelheim", interventions: ["BI 10773 low dose (Drug)"], sites_count: 615 });
+    expect(out).toMatchObject({ id: "R1000112421", registration_number: "NCT01131676", status: "Completed", phases: [3],
+      masking: 2, lead_sponsor: "Boehringer Ingelheim", collaborators: ["Eli Lilly and Company"], secondary_ids: ["1245.25"],
+      results_works_count: 1, results_works: ["W2146264128"], interventions: ["BI 10773 low dose (Drug)"], sites_count: 615 });
   });
 
   it("search_entities searches trials with a country, in the trials' own order", async () => {
@@ -70,7 +73,7 @@ describe.skipIf(!process.env.LIVE_TRIALS)("clinical trials, live", () => {
       ["get_entity", { entity_type: "clinical-trials", id: "NCT04381936" }],
       ["get_entity", { entity_type: "clinical-trials", id: "R1000112421" }],
       ["search_entities", { entity_type: "clinical-trials", query: "empagliflozin heart failure", limit: 3 }],
-      ["search_entities", { entity_type: "clinical-trials", raw_filter: "phases.id:phase-3,status.id:recruiting", country: "fr", limit: 3 }],
+      ["search_entities", { entity_type: "clinical-trials", raw_filter: "phases:3,status.id:recruiting,lead_sponsor.type:company", country: "fr", limit: 3 }],
       ["search_entities", { entity_type: "clinical-trials", query: "NCT01131676", limit: 1 }],
     ];
     for (const [name, args] of calls) {
@@ -79,7 +82,11 @@ describe.skipIf(!process.env.LIVE_TRIALS)("clinical trials, live", () => {
       console.log(name, JSON.stringify(args), text.slice(0, 300).replace(/\s+/g, " "));
       expect(r.isError, text).toBeFalsy();
       const out = JSON.parse(text);
-      if (name === "get_entity") expect(out.registration_number).toBeTruthy();
+      if (name === "get_entity") {
+        expect(out.registration_number).toBeTruthy();
+        expect(out.lead_sponsor).toBeTruthy();
+        expect(out.phases.every((p: unknown) => typeof p === "number")).toBe(true);
+      }
       else expect(out.results.length).toBeGreaterThan(0);
     }
   }, 120_000);
