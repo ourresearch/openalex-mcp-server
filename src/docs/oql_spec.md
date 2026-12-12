@@ -97,7 +97,7 @@ get the <numbers> <of|to|for> <works phrase>
 
 A table takes a set of works, splits it into groups, and gives numbers for each group. With two splits there is one row per pair. A table has five parts, each with its own words: the works ([works phrase](#the-works-phrase)), the [splits](#splits), [which groups](#which-groups) to keep, the [numbers](#numbers), and the [order](#orders).
 
-The word before the works phrase depends on the last number: `to` after `sum of citations`, `for` after `sum of APCs paid`, `of` otherwise.
+The word before the works phrase depends on the last number: `to` after `sum of citations`, `for` after `sum of APCs paid` (and `sum of APCs paid in their own currencies`), `of` otherwise.
 
 ```
 get the sum of citations to works about kelp by year
@@ -169,7 +169,7 @@ Numbers are joined with `and`, with an Oxford comma for three or more. A number 
 |---|---|
 | `count` | how many works |
 | `share` | each row's slice of the group one level up: of the whole set with one split; of each year with `by year and country` |
-| `sum of citations`, `sum of APCs paid` | totals over the works |
+| `sum of citations`, `sum of APCs paid` | totals over the works; APCs in US dollars (`sum of APCs paid in their own currencies` adds each charge as invoiced, mixing currencies) |
 | `mean FWCI`, `median FWCI`, `mean citations`, `median citations` | averages over the works |
 | `percent <yes/no word>` | the rate within each row: `percent open access`, `percent retracted`, `percent top 1% cited`, `percent top 10% cited`, `percent with an abstract`, `percent with full text`, `percent with a DOI` |
 
@@ -449,6 +449,7 @@ get works with ("smart*" and "phone" within 3 words of each other) in the title
 
 - A wildcard may sit inside a word (`foo*bar`) or a quoted phrase (`"smart* phone"`).
 - A wildcard may not start a word (`*cycle` is refused), and `*` needs at least 3 characters before it (`ab*` is refused).
+- A phrase or a proximity takes at most two wildcards (`"smart* phone* tab*"` is refused), and with two, each `*` needs at least 4 characters before it: `"smart* phone*"` runs, `"sma* pho*"` is refused.
 - In a proximity, a wildcard term must be quoted (and so all its terms are quoted).
 - `stemmed` and a wildcard contradict each other and are refused.
 - On other entities, a wildcard runs where names are stored unstemmed: sources, institutions, publishers, funders, awards, authors and locations (`get sources where name has universit*`). Topics, keywords, concepts and the short lists store stemmed text with no exact version, so a wildcard there is refused.
@@ -482,12 +483,12 @@ After `where`, the sentences are `it's open access`, `it's retracted`, `it's in 
 A [collection](/how-to/collections/) is a saved set of entities, addressed by a `col_...` ID, written as a link:
 
 ```
-get works in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
-get works where work is not in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
+get works where openalex id is in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
+get works where openalex id is not in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
 get works from 2024 about kelp where country is not in the collection [European Union (EU27)](col_LV29j8URoX)
 ```
 
-- **What a collection means depends on what it holds.** `works in the collection [X]` is the works in a works collection, or the works from the members of a collection of countries, institutions or people.
+- **What a collection means depends on what it holds.** `works in the collection [X]` is the works in a works collection (the echo writes it `where openalex id is in the collection [X]`), or the works from the members of a collection of countries, institutions or people.
 - **`citing works in the collection [X]`** is the works citing any work in a works collection.
 - **In a table**, `by country in the collection [X]` gives one row per member ([which groups](#which-groups)).
 - **One collection per clause.** Join several with `or` clauses.
@@ -546,13 +547,15 @@ get works where <conditions>[; then, <step>]*[; finally, <step>]
 
 ### Starts
 
-- **Works:** `get works where <conditions>`. A corpus other than the core is written after the noun: `get works (all corpora) where title-abstract-keywords has (kelp)`, or `(expansion corpus)`.
+- **Works:** `get works where <conditions>`. A corpus other than the core is written after the noun: `get works (all corpora) where ...`, or `(expansion corpus)`.
 - **Things that did something:** `get <things>[ where <their own fields>] <verb> works where <conditions>`, one row per thing. The verbs: `who published` (authors), `that published` (institutions, sources, publishers, countries), `that funded` (funders), `of` (topics), and the roles `who were corresponding authors of`, `that were corresponding institutions of`. A count may precede `works`: `who published more than 5 works where ...`.
 
 ```
-get authors where last known institution is [University of Kansas](I146416000) who published works where title-abstract-keywords has (kelp); then, summarize each author using count
-get institutions that were corresponding institutions of works where title-abstract-keywords has (kelp); then, summarize each institution using count
+get authors where last known institution is [University of Kansas](I146416000) who published works where title-abstract-keywords has (kelp); then, summarize each author using mean reference count
+get institutions that were corresponding institutions of works where title-abstract-keywords has (kelp); then, summarize each institution using mean reference count
 ```
+
+A count of each thing's works has a sentence, and the echo writes it: `get the count of works about kelp by corresponding institution`.
 
 ### Splits and bins
 
@@ -563,7 +566,7 @@ then, group those works into <number field> bins of <width>
 ```
 
 - **Up to three splits, in one step:** `by continent and year`; three with an Oxford comma, `by continent, institution type, and year`. A split next to bins, or after a group filter, takes its own `by`: `into citation count bins at (1, 10, 100) and by year`, `by year and by citation count bins at (1, 10, 100)`.
-- **Any field splits**, including the ones a sentence can't (`exact institution`, `institution country`, `best OA version`). A decimal field can't split by value: it needs bins.
+- **Most fields split**, including the ones a sentence can't (`exact institution`, `institution country`, `best OA license`). A decimal field can't split by value: it needs bins. A version field (`best OA version`) can't split a summary yet.
 - **Bins** at edges `(1, 10, 100)` give `0`, `1-9`, `10-99` and `100+`; `bins of 0.5` gives equal widths.
 - **A group filter** after `where` keeps the groups by a number about their works (`mean FWCI of those works is at least 2`, `count of those works is above 5`) or by their own fields.
 
@@ -665,9 +668,9 @@ Nothing joins this list silently: every default is documented wherever OQL is do
 
 ## Diagnostics
 
-**A query that can't do what it appears to do is refused before it runs, and the error says how to fix it.** Every error has a `type` (`parse_error`, `invalid_value`, `invalid_measure`, `query_too_slow`, ...) and a `message` that ends with the fix after `  Fix: `. The execute surface also gives the `position` and a `context` snippet when it knows them. The free check endpoint returns the same errors at no cost.
+**A query that can't do what it appears to do is refused before it runs, and the error says how to fix it.** Every error has a `type` (`parse_error`, `invalid_value`, `invalid_measure`, `query_too_slow`, ...) and a `message`; most messages end with the fix after `  Fix: `, and the rest say what to change in the message itself. The execute surface also gives the `position` and a `context` snippet when it knows them. The free check endpoint returns the same errors at no cost.
 
-**Codes, for editors.** `GET /validate?q=<oql>` returns the same errors as `diagnostics`, each with a stable `code`, the `message`, the `fixit` on its own, and the span when known. Mistakes in conditions have their own codes: `OQL_MISSING_ENTITY_ID` (a link with no ID), `OQL_CONTAINS_RENAMED`, `OQL_GROUP_VALUES_NEED_CONNECTIVE`, `OQL_UNKNOWN_FIELD`, `OQL_BAD_NUMBER`, `OQL_UNKNOWN_ENTITY` (a statement that doesn't start with `get`). Mistakes in a sentence or a search string come back as `OQL_PARSE_ERROR`, with the fix in the message.
+**Codes, for editors.** `GET /validate?q=<oql>` returns the same errors as `diagnostics`, each with a stable `code`, the `message`, the `fixit` on its own, and the span when known. Mistakes in conditions have their own codes: `OQL_MISSING_ENTITY_ID` (a link with no ID), `OQL_CONTAINS_RENAMED`, `OQL_GROUP_VALUES_NEED_CONNECTIVE`, `OQL_UNKNOWN_FIELD`, `OQL_BAD_NUMBER`, `OQL_UNKNOWN_ENTITY` (a statement that doesn't start with `get`). Many other mistakes have codes too, such as `OQL_UNDELIMITED_TERM_LIST` (two search words with no parentheses or quotes) and `OQL_DECIMAL_NEEDS_BINS`; the rest come back as `OQL_PARSE_ERROR`, with the fix in the message. Treat the list of codes as open.
 
 **Sentences:**
 
@@ -684,7 +687,6 @@ Nothing joins this list silently: every default is documented wherever OQL is do
 | `Only ...` after a list | an `Only` sentence follows a table |
 | `Only authors ...` on a table split by country | names things the table doesn't split by |
 | `Only authors with at least 10 works about kelp since 2020` on a table of kelp works | an `Only` count over other works than the table counts |
-| `in [Africa](Q15)` | `in` needs its kind named (the topic, SDG, the collection) |
 | `rank ...`, `break down ...`, `workz ...` | unknown entity type: every query starts with `get` and names works, things, or a table's numbers |
 | `...; then, group those works by year` after a sentence | OQL has no steps after a sentence: write the table, `get the count of works about kelp by year` |
 
@@ -727,7 +729,7 @@ Nothing joins this list silently: every default is documented wherever OQL is do
 
 | You wrote | OQL says |
 |---|---|
-| `then calculate count` | "calculate" doesn't start a step; lists the steps |
+| `then, calculate count` | "calculate" doesn't start a step; the fix writes the table as a sentence |
 | `then, keep groups where ...` | `keep` isn't a step: filter on a count in the start, or download the table |
 | a step after `summarize` | the summary must be the last step |
 | `group those authors by year` on works | this query holds works: write `those works` |
@@ -760,7 +762,7 @@ This is the `oql` field for a query one line can't hold:
 ```
 get works where institution is [Harvard University](I136199984)
   or funder is [National Institutes of Health](F4320332161);
-then, group those works by continent;
+then, group those works by institution country;
 finally, summarize using count
 ```
 
@@ -856,7 +858,8 @@ list          ::= 'get' works ( ',' worksOrder )?
 table         ::= 'get' 'the' numbers ( 'of' | 'to' | 'for' ) works
                   ( 'by' splits ( ',' tableOrder )? ( '.' ( show only* | only+ ) )? )?
 
-show          ::= 'Show' ownField ( 'and' ownField )? '.'
+show          ::= 'Show' ownFields '.'
+ownFields     ::= ownField | ownField 'and' ownField | ownField ( ',' ownField )+ ',' 'and' ownField
 only          ::= 'Only' thingNoun 'with' countWords NUMBER works '.'
 countWords    ::= 'more than' | 'at least' | 'fewer than' | 'at most'
 
@@ -909,11 +912,14 @@ except        ::= 'except' ( link | '(' link ( ',' link )* ')' )
 threshold     ::= 'with' ownNumber numberWords NUMBER
 ownNumber     ::= 'an h-index' | 'an i10-index' | 'a works count' | 'a citation count'
 numberWords   ::= 'above' | 'at least' | 'below' | 'at most'
-ownField      ::= 'h-index' | 'works count'
+ownField      ::= 'h-index' | 'i10-index' | 'works count' | 'citation count'
+                | field                  /* any other own field of the split's things:
+                                            `last known institution`, `country`, `type` */
 
 /* ---------- Numbers ---------- */
 numbers       ::= number | number 'and' number | number ( ',' number )+ ',' 'and' number
 number        ::= 'count' | 'share' | 'sum of citations' | 'sum of APCs paid'
+                | 'sum of APCs paid in their own currencies'
                 | ( 'mean' | 'median' ) ( 'FWCI' | 'citations' )
                 | 'percent' yesNoNumber
 yesNoNumber   ::= 'open access' | 'retracted' | 'pulled' | 'top 1% cited' | 'top 10% cited'

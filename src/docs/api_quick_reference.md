@@ -18,11 +18,12 @@ Auth: API key free + strongly recommended (10x the no-key budget); openalex.org/
       (ask your user for their email first; never invent one: made-up addresses are refused or never activate)
       (we email them a link; the key works once they click it, at $1/day; until then it gets 403 key_not_activated)
 Rate: $1/day free usage with key, $0.10/day without; 429 on over-budget or over a per-second limit: all requests 10/s no key, 30/s free key or prepaid, 50/s annual plan; searches with more than 5 AND/OR/NOT 1/s no key, 2/s free key or Member, 5/s Member+ or Partner; filters with more than 10 OR'd topics.id/concepts.id values and semantic search 1/s. The 429 body's "reason" names the limit; GET /rate-limit lists yours under per_second_limits
-Corpus: default = curated core (~295M works; ~323M with include_parts=true, which adds back
-        pieces of other works like figures and front matter). corpus=all adds the ~122M-work
-        expansion corpus (formerly "XPAC"); corpus=expansion selects it alone; each
+Corpus: default = curated core (~300M works; ~332M with include_parts=true, which adds back
+        pieces of other works like figures, data files and front matter). corpus=all (~450M)
+        adds the ~118M-work expansion corpus (formerly "XPAC") and also lists those pieces,
+        whatever include_parts says; corpus=expansion selects the expansion alone; each
         work has an is_xpac boolean. (Legacy include_xpac=true = corpus=all; deprecated —
-        never combine it with corpus=.) Pulled works (~118K retracted, withdrawn or removed;
+        never combine it with corpus=.) Pulled works (~144K retracted, withdrawn or removed;
         is_pulled) are left out whatever the corpus; include_pulled=true brings them back, and so
         does a filter or group_by on is_pulled / is_retracted.
 ```
@@ -96,10 +97,12 @@ This applies to: authors, institutions, sources, topics, publishers, funders.
 api_key=        - Free, strongly recommended (get at openalex.org/settings/api)
 filter=         - Filter results (see syntax below)
 search=         - Full-text search across title/abstract/fulltext, plus keywords a phrase in it names
+                  (max 1,500 characters below a Member+ or Partner plan, else 400 "Search query too long";
+                  longer: use filter=fulltext.search:..., search.title_and_abstract=, or POST / with OQL)
 search.title_abstract_keywords= - Title/abstract text OR keywords the query names (openalex.org's default; /works)
 rerank=true     - Reorder the top 100 of a relevance-sorted works search by relevance (+10 credits per reranked page; result 101+ unchanged, at no extra cost)
 sort=           - Sort results (e.g., cited_by_count:desc)
-per_page=       - Results per page (default: 25, max: 100)
+per_page=       - Results per page (default: 25, max: 100; 200 still accepted)
 page=           - Page number for pagination
 sample=         - Random results (e.g., sample=50)
 seed=           - Seed for reproducible sampling
@@ -127,6 +130,9 @@ include_pulled= - true adds pulled works (retracted, withdrawn or removed: is_pu
 
 # Negation
 ?filter=type:!paratext
+
+# AND within one field: repeat the filter (don't use +: HTTP libraries send it as %2B, a 400)
+?filter=institutions.country_code:fr,institutions.country_code:gb
 
 # Comparison
 ?filter=cited_by_count:>100
@@ -164,8 +170,9 @@ cited_by_count                - Total citations
 ```bash
 # Step 1: Find author
 /authors?search=Heather+Piwowar
+# Response: id = "https://openalex.org/A5048491430"
 # Step 2: Get works
-/works?filter=authorships.author.id:A5023888391
+/works?filter=authorships.author.id:A5048491430
 ```
 
 ### Who did what on a work (CRediT roles, editors, translators)
@@ -177,7 +184,7 @@ had a role, list their works and read the role on their own authorship:
 /works?filter=authorships.author.id:A5068542997&per_page=100&select=id,display_name,authorships
 # keep works where the authorship whose author.id is A5068542997 lists the role
 ```
-All 15 roles: `/contributor-roles`. [More](https://help.openalex.org/data/contributor-roles/)
+All 16 roles (14 CRediT roles, editor, translator): `/contributor-roles`. [More](https://help.openalex.org/data/contributor-roles/)
 
 ### Get works from institution
 ```bash
@@ -218,7 +225,9 @@ A sample comes back in random order: `sort` with `sample` is a 400.
 | Limit | Value |
 |-------|-------|
 | OR values per filter | 100 |
-| `per_page` max | 100 |
+| `per_page` max | 100 (200 still accepted) |
+| `search=` / `search.semantic=` length | 1,500 characters below Member+ (400 "Search query too long"); the other `search.*` params, `.search` filters and `POST /` have no character cap |
+| URL length (GET) | 8,190 bytes; `POST /` with OQL has no limit |
 | `sample` max | 10,000 |
 | Basic paging limit | 10,000 results |
 
@@ -230,10 +239,13 @@ def fetch_with_retry(url, max_retries=5):
         response = requests.get(url, timeout=30)
         if response.status_code == 200:
             return response.json()
-        if response.status_code in [429, 500]:
-            time.sleep(2 ** attempt)  # Exponential backoff
+        if response.status_code == 429 and '"daily_budget"' in response.text:
+            raise Exception("Daily budget spent; it resets at midnight UTC")
+        if response.status_code in [429, 500, 502, 503, 504]:
+            # Wait Retry-After when sent (capped), else back off exponentially
+            time.sleep(min(float(response.headers.get("Retry-After", 2 ** attempt)), 60))
             continue
-        response.raise_for_status()
+        response.raise_for_status()  # other 4xx: fix the request, don't retry
     raise Exception("Max retries exceeded")
 ```
 

@@ -1,32 +1,32 @@
 {
   "oql": {
     "url": "https://help.openalex.org/access/oql/",
-    "sha": "0b9a12063e7bb739",
-    "fetched_at": "2026-12-02",
-    "bytes": 38240
+    "sha": "499360b4f99bc563",
+    "fetched_at": "2026-12-12",
+    "bytes": 38570
   },
   "oql_spec": {
     "url": "https://help.openalex.org/access/oql-spec/",
-    "sha": "d0070f662b1bfe9d",
-    "fetched_at": "2026-12-07",
-    "bytes": 71894
+    "sha": "42e1807bde333280",
+    "fetched_at": "2026-12-12",
+    "bytes": 73072
   },
   "api_quick_reference": {
     "url": "https://help.openalex.org/api/llm-quick-reference/",
-    "sha": "bc8903d41b592f6e",
-    "fetched_at": "2026-12-02",
-    "bytes": 11956
+    "sha": "b5d3a1db7afea714",
+    "fetched_at": "2026-12-12",
+    "bytes": 13134
   },
   "fixing_authors": {
     "url": "https://help.openalex.org/access/fixing-errors/authors/",
-    "sha": "76c61ffc60adbefd",
-    "fetched_at": "2026-12-04",
-    "bytes": 7529
+    "sha": "7b0ae80fb5a6d503",
+    "fetched_at": "2026-12-12",
+    "bytes": 7443
   },
   "author_curation": {
     "url": "https://help.openalex.org/api/author-curation/",
-    "sha": "d47afadc5b290810",
-    "fetched_at": "2026-12-04",
-    "bytes": 9717
+    "sha": "4f8827645fa9e307",
+    "fetched_at": "2026-12-12",
+    "bytes": 10342
   }
 }

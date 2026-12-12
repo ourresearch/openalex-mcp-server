@@ -10,14 +10,13 @@ This page covers the API mechanics; for the self-serve workflow (claiming your p
 
 ## What you can curate
 
-Five corrections are available. The first two correct the authors attributed to a [work](/data/works/); the rest correct fields on an author profile.
+Four corrections are available. The first two correct the authors attributed to a [work](/data/works/); the other two correct fields on an author profile. (Site curators can correct more; see [what you can curate](/data/curations/#what-you-can-curate).)
 
 | Action                 | Description                                                |
 | ---------------------- | ---------------------------------------------------------- |
 | `claim work`           | Assign a misattributed authorship to your profile          |
 | `remove from work`     | Detach a work that isn't yours                             |
 | `modify display_name`  | Update the `display_name` on your author profile           |
-| `modify full_name`     | Update the `full_name` used to match future works to your author profile |
 | `modify orcid`         | Set the correct [ORCID](https://orcid.org/) on your profile, or detach a wrong one |
 
 ## Submitting a curation
@@ -84,22 +83,6 @@ The `property` here has no `raw_author_name` anchor — the removal is non-posit
 
 The author's works will be re-synced so the updated name is reflected in the API.
 
-### Modify full_name
-
-"Match works to my profile A5023888391 using the full name `John W. Smith`."
-
-```json
-{
-  "entity": "authors",
-  "entity_id": "https://openalex.org/A5023888391",
-  "property": "full_name",
-  "action": "replace",
-  "value": "John W. Smith"
-}
-```
-
-`full_name` feeds the matcher (not the displayed profile), so `value` should be one of the author's existing raw author names from a work already on their profile.
-
 ### Modify orcid
 
 OpenAlex records an author's ORCID only when it arrives attached to an authorship in the source metadata, so a researcher who has an ORCID but has never supplied it to a publisher won't have one on their profile. This curation lets them set it themselves.
@@ -142,19 +125,25 @@ A successful request returns `201` with the saved curation:
 
 ```json
 {
-  "id": "cur-9Fw3RtYxQ7nLpK",
-  "user_id": "usr-abc123",
+  "id": "cur-9Fw3RtYxQ7nL",
+  "user_id": "user-4kZ8mQ2xVb7N",
   "user_name": "Casey M",
   "entity": "works",
   "entity_id": "https://openalex.org/W4404012345",
   "property": "authorships[raw_author_name=\"Smith, J.\"].author.id",
   "value": "https://openalex.org/A5023888391",
+  "previous_value": "https://openalex.org/A5100412345",
   "action": "replace",
   "created": "2026-05-13T12:34:56Z",
+  "status": "pending",
   "is_applied": false,
-  "applied_at": null
+  "applied_at": null,
+  "superseded_by": null,
+  "walden": null
 }
 ```
+
+`previous_value` is what the live data showed when you submitted (here, the author the authorship was matched to). [`status`](/data/curations/#status), [`superseded_by`](/data/curations/#superseded_by) and [`walden`](/data/curations/#walden) track what happens to the curation next. The response also carries the status checker's own fields (`last_checked_at`, `next_check_at`, `check_count`, `last_observed`, `last_check_error`).
 
 Submitting the same curation twice (matching `user_id`, `entity`, `entity_id`, `value`, `action`) returns the existing row rather than creating a duplicate.
 
@@ -164,7 +153,7 @@ Curation actions are recorded against the signed-in OpenAlex user account that s
 
 ## When changes appear
 
-Curations apply on the next nightly refresh of the pipeline, which starts at 03:00 UTC each day and publishes during that day. So changes usually appear within one to two days; search results update first, single-work pages a few hours later. See [When corrections go live](/how-to/when-corrections-go-live/).
+Claims and removals apply on the next nightly refresh of the pipeline, which starts at 03:00 UTC each day and publishes during that day. So changes usually appear within one to two days; search results update first, single-work pages a few hours later. Name and ORCID changes apply at the daily rebuild of author profiles, which starts at 12:00 UTC: the profile shows them then, and each of the author's works one nightly refresh later. See [When corrections go live](/how-to/when-corrections-go-live/).
 
 ## How it flows under the hood
 
@@ -181,29 +170,26 @@ The pipeline has four steps. The first two live in the OpenAlex users API (Herok
    - `work_author_claim_curations`
    - `work_author_remove_curations`
    - `author_display_name_curations`
-   - `author_full_name_curations`
    - `author_orcid_curations` (set) and `author_orcid_removals` (detach)
 
-3. **Sync nightly to Delta tables**
+3. **Copy into the data warehouse**
 
-   A nightly Databricks job copies each view into a Delta table in the OpenAlex data warehouse:
+   Databricks jobs copy each view into a Delta table: claims and removals during each nightly works update (which starts at 03:00 UTC), name and ORCID curations at the start of the daily rebuild of author profiles (12:00 UTC).
 
    - `openalex.works.work_author_claim_curations`
    - `openalex.works.work_author_remove_curations`
-   - `openalex.authors.author_names_curations` (one row per author, both name fields joined)
+   - `openalex.authors.author_names_curations` (the latest display name per author)
+   - `openalex.authors.author_orcid_curations` (the ORCID set, and the ORCID detached, per author)
 
-4. **Apply curations**
+4. **Lay the curations over the computed data**
 
-   Each pipeline run applies the curations to the live entity tables.
+   No step writes a curation into the tables the matcher builds. Each run lays the curations over them instead, so a curation keeps applying however the matcher changes its mind, and deleting a curation undoes it at the next run.
 
-   **Work curations** are applied during the works pipeline, between the `MatchAuthors` and `UpdateWorkAuthorships` steps. They modify `openalex.works.work_authors`:
+   **Work curations.** After author matching, the view `openalex.works.work_authors_curated` serves every authorship in `openalex.works.work_authors` with its curated author:
 
-   - A **claim** overwrites the `author_id` at the matching `(work_id, raw_author_name)`.
-   - A **remove** sets the `author_id` to NULL at `(work_id, author_id)`.
+   - A **claim** sets the author at the matching `(work_id, raw_author_name)`. If several claims name the same byline, the latest wins.
+   - A **remove** serves no author wherever the removed author sits on that work, unless the same author claimed the work again later.
 
-   Both run every cycle, so a removed author stays removed even if the matcher tries to re-attach it. Every curated `work_id` is queued in `openalex.works.curated_work_ids_pending_sync` so the work re-exports to the search index on the next sync.
+   `CreateWorkAuthorships` reads the view, so the work is rebuilt and re-exported to the search index that night. A curation of a work that was later merged into another follows it to the work it was merged into.
 
-   **Author name curations** are applied during the authors pipeline. They modify `openalex.authors.authors`:
-
-   - A **display_name** change overwrites the profile's `display_name`, then queues every work that lists the author in `curated_work_ids_pending_sync` so the new name appears in the API.
-   - A **full_name** change overwrites the profile's matching `full_name`.
+   **Author curations.** `CreateAuthors` serves the curated display name or ORCID in place of the computed one. Authors whose name or ORCID changed are queued, so the next nightly works update rebuilds their works with it.

@@ -12,7 +12,7 @@ You can read that aloud and know what it returns: how many works about kelp came
 
 - **On the website:** switch to the **OQL tab** at the top of the [search page](https://openalex.org). Valid queries run as you type. The easiest way to experiment.
 - **On the API:** `https://api.openalex.org/?oql=<your query>`. The query names what it gets (`get works ...`, `get authors ...`), so it goes to the API **root**, not `/works`. See the [OQL API](/api/oql/).
-- **Check before you run:** `https://api.openalex.org/query/oql/<your query>` is free. It says whether the query is valid (and if not, how to fix it), how long it should take and what it will cost, and it gives the query back in the form shown on this page.
+- **Check before you run:** `https://api.openalex.org/query/oql/<your query>` is free. It says whether the query is valid (and if not, how to fix it) and gives the query back in the form shown on this page; for a table or the general form it also says how long it should take and what it will cost (a list costs what the same URL costs).
 
 **OQL shows every query back in one form**, the form on this page, whatever you typed. Type `year >= 2020` and the echo says `since 2020`; type a bare ID like `I63966007` and it says `[Massachusetts Institute of Technology](I63966007)`. So you never have to remember the exact wording: write it close enough, and read the echo.
 
@@ -71,7 +71,7 @@ get [University of British Columbia](I141945490)'s open access articles since 20
 | `get works co-authored by [Jason R Priem](A5023888391) and [Heather Piwowar](A5048491430)` | both people are authors |
 | `get works with [Jason R Priem](A5023888391) as corresponding author` | the corresponding author |
 | `get works with [Jason R Priem](A5023888391) in the role [Software](software)` | he did the software himself, not a co-author |
-| `get works with [Jason R Priem](A5023888391) in the role [Software](software) or [Data curation](data-curation)` | he did one of them (or both) |
+| `get works with [Jason R Priem](A5023888391) in the role [Data curation](data-curation) or [Software](software)` | he did one of them (or both) |
 | `get works with [Jason R Priem](A5023888391) in any role` | he's credited with at least one recorded contributor role on the work (most works record none) |
 | `get works with [Jason R Priem](A5023888391) listing [University of North Carolina at Chapel Hill](I114027177) on the work` | he put UNC on that work |
 | `get works about kelp with an author listing [University of British Columbia](I141945490) on the work in the role [Data curation](data-curation)` | someone who listed UBC on the work did its data curation |
@@ -108,7 +108,7 @@ The search string is portable, exactly as a systematic review would report it: c
 | `get works with ((asthma OR wheeze) NOT (child OR pediatric)) in the title or abstract` | `NOT` leaves works out |
 | `get works about "climate change"` | **exact** phrase (stemming off) |
 | `get works with (stemmed "genome editing") in the title` | a phrase kept together that *keeps* stemming |
-| `get works with psoriat* in the title` | `*` is any characters; `?` is exactly one (`wom?n`); neither may start a word, and `*` needs at least 3 characters before it |
+| `get works with psoriat* in the title` | `*` is any characters; `?` is exactly one (`wom?n`); neither may start a word, and `*` needs at least 3 characters before it. A phrase or a proximity takes two wildcards at most; with two, each `*` needs at least 4 characters before it (`"smart* phone*"`) |
 | `get works about ("smart" and "phone" within 3 words of each other)` | proximity: both terms within N words, any order |
 | `get works where title-abstract is similar to ("ocean acidification effects on coral reefs")` | semantic search: by meaning, not keywords (returns the 50 closest) |
 
@@ -237,7 +237,7 @@ Join numbers with `and` (an Oxford comma for three or more). A number covers the
 | `share` | each row's slice of the group one level up: of the whole set with one split; of each year with `by year and country` |
 | `mean FWCI`, `median FWCI`, `mean citations`, `median citations` | averages over the works |
 | `sum of citations` | total citations to the works (`the sum of citations to works ...`) |
-| `sum of APCs paid` | total article processing charges paid (`the sum of APCs paid for works ...`) |
+| `sum of APCs paid` | total article processing charges paid, in US dollars (`the sum of APCs paid for works ...`); `sum of APCs paid in their own currencies` adds each charge as invoiced, mixing currencies |
 | `percent <yes/no word>` | the rate within each row: `percent open access`, `percent retracted`, `percent pulled`, `percent with an abstract`, `percent with a DOI`, `percent top 1% cited`, `percent top 10% cited` |
 
 ```
@@ -290,10 +290,10 @@ get the count of works about kelp from [University of British Columbia](I1419454
 get the count of works about kelp by author listing [University of British Columbia](I141945490) on the work
 ```
 
-A condition about the people or places goes on the groups. A condition on the works drops papers, not people. Groups chosen by other own fields (`last known institution`, `co-author is not`, `institution type`) are said in the general form; the echo writes it for you:
+A condition about the people or places goes on the groups. A condition on the works drops papers, not people. Groups chosen by other own fields (`last known institution`, `co-author is not`) take a `where` right after the split, and companies have a split of their own (`by company`):
 
 ```
-get authors where last known institution is [University of Kansas](I146416000) who published works where title-abstract-keywords has (kelp); then, summarize each author using count
+get the count of works about kelp by author where last known institution is [University of Kansas](I146416000)
 ```
 
 ### Count floors: `Only`
@@ -357,7 +357,7 @@ get the count and percent open access of works about kelp by country, highest pe
 A [collection](/how-to/collections/) is a list you saved: works, institutions, countries, people, a ranking OpenAlex doesn't hold. Use it wherever a value goes; what `in the collection` means depends on what the collection holds:
 
 ```
-get works in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
+get works where openalex id is in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
 get works from 2024 in the collection [European Union (EU27)](col_LV29j8URoX)
 get works from 2024 about kelp where country is not in the collection [European Union (EU27)](col_LV29j8URoX)
 get works citing works in the collection [Example: altmetrics papers](col_8yWKmRNyEr)
@@ -401,11 +401,11 @@ get authors who published works where topic is [CRISPR and Genetic Engineering](
 get works where title-abstract-keywords has (kelp); then, group those works into citation count bins at (1, 10, 100); finally, summarize using count
 get works where published in 2020; then, sample 500 of those works with seed 42
 get works where author is [Jason R Priem](A5023888391); then, summarize all those works using min date and max date
-get works where title-abstract-keywords has (kelp); then, group those works by continent; finally, summarize using count
+get works where title-abstract-keywords has (kelp); then, group those works by institution country; finally, summarize using count
 get works where title-abstract-keywords has (kelp); then, group those works by year; finally, summarize using mean reference count and median authors count
 ```
 
-The first counts distinct CRISPR authors. Bins at `(1, 10, 100)` give `0`, `1-9`, `10-99` and `100+`; `into FWCI bins of 0.5` gives equal widths. A sample with a seed is the same sample every time. A sample is a list of works in random order: it can't be sorted, grouped or summarized, since a sort can't reorder it and a group would count every match, not the sample (the API answers each with a 400 that says so). The general form splits up to three ways, by any field (`exact institution`, `institution country`, `best OA version`), and takes `mean`, `median`, `sum`, `min` and `max` of any number field and `percent` of any yes/no field.
+The first counts distinct CRISPR authors. Bins at `(1, 10, 100)` give `0`, `1-9`, `10-99` and `100+`; `into FWCI bins of 0.5` gives equal widths. A sample with a seed is the same sample every time. A sample is a list of works in random order: it can't be sorted, grouped or summarized, since a sort can't reorder it and a group would count every match, not the sample (the API answers each with a 400 that says so). The general form splits up to three ways, by most fields (`exact institution`, `institution country`, `best OA license`), and takes `mean`, `median`, `sum`, `min` and `max` of any number field and `percent` of any yes/no field.
 
 ## What OQL assumes
 
@@ -441,7 +441,7 @@ https://api.openalex.org/?oql=get the count and percent open access of [Kenya](K
 
 Two splits in a sentence, three in the general form; up to 100 values in a list; with two splits, up to 10,000 groups per split (one split pages through any number); one walk out per query; about ten seconds a query. Anything over a limit is refused before it runs, with the limit and how to fix it. A list of works whose search needs more than 5 seconds is different: it isn't refused, it answers with what it found by then, marked `"timed_out": true` in `meta`, so its count is incomplete and can change from run to run ([When a search runs out of time](/api/searching/#when-a-search-runs-out-of-time)). A table split by author over a broad set of works can be refused as too slow (every author of every 2024 work is about 12 million groups); narrow the works with a topic, a search, a place or fewer years.
 
-A list costs what the same query costs as a URL: 1 credit, or 10 with a search. A table costs what its set of works costs as a list, plus 1 for each lookup of the groups' own records (`at`, `Show h-index`); splits, counts, means and percents add nothing. Walks and compared searches add more. The check tells you the exact price for free, and a response shows what it cost in `meta.cost`. See [Example costs](/access/example-costs/#what-an-oql-calculation-costs).
+A list costs what the same query costs as a URL: 1 credit, or 10 with a search. A table costs what its set of works costs as a list, plus 1 for each lookup of the groups' own records (`at`, `Show h-index`); splits, counts, means and percents add nothing. Walks and compared searches add more. For a table or the general form, the check tells you the exact price for free, and a response shows what it cost in `meta.cost`. See [Example costs](/access/example-costs/#what-an-oql-calculation-costs).
 
 ## OQL never guesses
 
