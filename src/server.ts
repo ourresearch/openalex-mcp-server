@@ -662,7 +662,7 @@ export function createServer(ctx: ServerContext): McpServer {
     {
       title: "Search authors, institutions, sources, topics, funders, publishers, clinical trials",
       description:
-        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers, clinical-trials (registered trials from ClinicalTrials.gov and other registries; the query matches titles, acronyms, conditions, interventions and registry numbers; narrow with country or raw_filter such as phases.id:phase-3, status.id:recruiting, interventions.type.id:drug, start_year:>2019). " +
+        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers, clinical-trials (registered trials from ClinicalTrials.gov and other registries; the query matches titles, acronyms, conditions, interventions and registry numbers; narrow with country or raw_filter such as phases:3, status.id:recruiting, interventions.type.id:drug, lead_sponsor.type:company, results_works_count:>0, start_year:>2019). " +
         "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), the institutions or journals with the most works on a topic (institutions or sources + topic_ids: ranked by their works on it, works_in_topic), institutions of a type in a country. " +
         "Author results include current institutions, h-index and top topics so the right person can be picked when names collide.",
       inputSchema: {
@@ -792,9 +792,7 @@ export function createServer(ctx: ServerContext): McpServer {
         });
         const topicIds = idList(args.topic_ids);
         const results = data.results.map((e) => shapeEntity(kind, e, false, topicIds));
-        // No OQL echo for trials until OQL reads them: its reproduce_url would answer "unknown entity" (oxjob #3262).
-        const echo = trials ? {} : queryEcho(data);
-        return ok(compact({ entity_type: kind, query: query ?? null, filter: f.length ? f.join(",") : null, ...echo, ...pagingInfo(data.meta, results.length), results }));
+        return ok(compact({ entity_type: kind, query: query ?? null, filter: f.length ? f.join(",") : null, ...queryEcho(data), ...pagingInfo(data.meta, results.length), results }));
       })()
   );
 

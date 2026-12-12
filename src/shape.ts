@@ -317,34 +317,42 @@ export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTop
 const names = (xs: any[] | null | undefined, n: number) => (xs ?? []).slice(0, n).map((x: any) => x?.display_name).filter(Boolean);
 const sponsorName = (s: any) => s?.institution?.display_name ?? s?.raw_institution_name ?? null;
 
+const trialWorks = (ids: string[] | null | undefined) => (ids ?? []).slice(0, 25).map((id) => shortId(id));
+
 /** A clinical trial (oxjob #3262): the registry facts a reader picks a trial by; `full` adds design, people and outcomes. */
 function shapeTrial(e: any, full: boolean, common: Record<string, any>) {
+  const sponsors: any[] = e.sponsors ?? [];
   return compact({
     id: common.id,
     name: common.name,
     acronym: e.acronym ?? null,
     registration_number: e.registration_number ?? null,
     status: e.status?.display_name ?? e.last_known_status?.display_name ?? null,
-    phases: names(e.phases, 5),
+    phases: e.phases ?? [],   // numbers: 0 is ClinicalTrials.gov's Early Phase 1, [1, 2] a combined Phase 1/2
     conditions: (e.conditions ?? []).slice(0, full ? 20 : 5),
     interventions: (e.interventions ?? []).slice(0, full ? 20 : 5)
       .map((i: any) => (i?.type?.display_name ? `${i.display_name} (${i.type.display_name})` : i?.display_name)).filter(Boolean),
-    lead_sponsor: sponsorName(e.lead_sponsor),
+    lead_sponsor: sponsorName(sponsors.find((s: any) => s?.is_lead)),
     enrollment: e.enrollment ?? null,
     start_date: e.start_date ?? null,
     completion_date: e.completion_date ?? null,
     results_posted_date: e.results_posted_date ?? null,
     countries: (e.countries ?? []).slice(0, full ? 200 : 10),
     sites_count: e.sites_count ?? null,
+    results_works_count: e.results_works_count ?? null,
     cited_by_count: common.cited_by_count,
     relevance_score: common.relevance_score,
     registry_ids: full ? e.ids ?? null : undefined,
+    secondary_ids: full ? (e.secondary_ids ?? []).slice(0, 20) : undefined,
     scientific_title: full ? e.scientific_title ?? null : undefined,
     study_designs: full ? names(e.study_designs, 10) : undefined,
-    collaborators: full ? (e.collaborators ?? []).slice(0, 20).map(sponsorName).filter(Boolean) : undefined,
+    masking: full ? e.masking ?? null : undefined,   // how many kinds of people don't know who got what, 0 (open) to 4
+    collaborators: full ? sponsors.filter((s: any) => !s?.is_lead).slice(0, 20).map(sponsorName).filter(Boolean) : undefined,
     primary_outcomes: full ? (e.primary_outcomes ?? []).slice(0, 10).map((o: any) => truncate(o?.measure, 300)).filter(Boolean) : undefined,
     eligibility: full ? e.eligibility ?? null : undefined,
     investigators: full ? (e.investigators ?? []).slice(0, 20).map((i: any) => i?.author?.display_name ?? i?.raw_author_name).filter(Boolean) : undefined,
+    results_works: full ? trialWorks(e.results_works) : undefined,
+    protocol_works: full ? trialWorks(e.protocol_works) : undefined,
     doi: e.doi ?? null,
     openalex_url: common.openalex_url,
   });
