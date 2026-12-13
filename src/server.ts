@@ -59,7 +59,7 @@ Tools:
 - resolve_references: check a list of citations (DOIs, PMIDs, or free-text references) against OpenAlex; reports whether each exists and what it matched. Use it to verify bibliographies.
 - list_citations: papers citing a work, the works it references, or related works.
 - search_entities: find authors, institutions, sources (journals), topics, funders, publishers or clinical trials by name and/or filters. Resolve names to IDs before filtering works by ID. Also the expert-finding tool: authors currently at an institution working on a topic (institution_ids + topic_ids).
-- get_entity: full profile for an author, institution, source, topic, funder, publisher or clinical trial (by R id or registry number such as NCT01131676). Free.
+- get_entity: full profile for an author, institution, source, topic, funder, publisher or clinical trial (by R id or registry number such as NCT01131676), a trial with the papers that report its results. Free (a trial with results papers adds one list call, $0.0001).
 - group_works: count works along one dimension (author, institution, country, source, year, topic, type, OA status…). Answers "who publishes most on X", "how has X grown", "which journals".
 - analyze_works: one-call profile of any set of works (an institution's output, a funder's portfolio, a topic): totals, open-access share, top-cited share, trend by year, and top fields, topics, institutions, countries, sources, funders and authors.
 - calculate_works: an OQL calculation (get works where ...; then, group those works by ...; finally, summarize using ...; or one row per thing: get authors at [UBC](I141945490) since 2022 who published works where ...; then, summarize each author using ...): split a set of works by up to three fields, named values, searches, conditions or bins, and calculate counts, means, medians, sums, percents and shares, with a summary for the whole set and each split on its own. Answers "compare MIT, Stanford and Harvard on CRISPR output and impact", "open-access share by year for Kenya", "authors with more than 10 kelp papers and an h-index above 20".
@@ -202,6 +202,19 @@ const RERANK_NOTE = "Relevance order is reranked: the top 100 are reordered by h
 const isRerankError = (e: any) => e instanceof OpenAlexError && e.status === 400 && /rerank/i.test(e.message ?? "");
 
 const pct = (part: number, whole: number) => (whole > 0 ? Number(((100 * part) / whole).toFixed(1)) : null);
+
+/** A trial's results papers with titles: the 25 most cited of the first 100 (one list call takes 100 ids). */
+async function trialResultsWorks(client: OpenAlexClient, ids: string[]) {
+  if (!ids.length) return [];
+  const data = await client.get<ListResponse>("/works", {
+    filter: `ids.openalex:${ids.slice(0, 100).map((id) => shortId(id)).join("|")}`,
+    select: "id,doi,display_name,publication_year,cited_by_count",
+    sort: "cited_by_count:desc",
+    per_page: 25,
+    include_xpac: true,   // an id list leaves the extended corpus out unless asked
+  });
+  return data.results.map((w) => compact({ id: shortId(w.id), title: w.display_name, year: w.publication_year, doi: w.doi ?? null, cited_by_count: w.cited_by_count }));
+}
 
 export function createServer(ctx: ServerContext): McpServer {
   const server = new McpServer(
@@ -662,7 +675,7 @@ export function createServer(ctx: ServerContext): McpServer {
     {
       title: "Search authors, institutions, sources, topics, funders, publishers, clinical trials",
       description:
-        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers, clinical-trials (registered trials from ClinicalTrials.gov and other registries; the query matches titles, acronyms, conditions, interventions and registry numbers; narrow with country or raw_filter such as phases:3, lead_sponsor.type:company, results_works_count:>0, start_year:>2019, status.id:recruiting (or not-yet-recruiting, enrolling-by-invitation, active-not-recruiting, suspended, terminated, completed, withdrawn; null: none current, see last_known_status) or interventions.type.id:drug (or device, biological, procedure, radiation, behavioral, genetic, dietary-supplement, combination-product, diagnostic-test, other), by id, not by the name shown). " +
+        "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers, clinical-trials (registered trials from ClinicalTrials.gov and other registries; the query matches titles, acronyms, conditions, interventions and registry numbers; narrow with country or raw_filter, whose clauses join with commas: funders.id:F… (trials a grant or the registry says this funder paid for; those it ran itself are under lead_sponsor.id with its institution ID) or awards.id:G… (one grant); institutions.lineage:I… (the sponsor, a site or an investigator's institution, sub-units included), lead_sponsor.id:I…, investigators.institutions.id:I… or author.id:A… (an investigator); results_works_count:>0 (papers report its results), has_posted_results:false (none posted to the registry), to_primary_completion_date:2023-12-31, phases:3, lead_sponsor.type:company, start_year:>2019, status.id:recruiting (or not-yet-recruiting, enrolling-by-invitation, active-not-recruiting, suspended, terminated, completed, withdrawn; null: none current, see last_known_status) or interventions.type.id:drug (or device, biological, procedure, radiation, behavioral, genetic, dietary-supplement, combination-product, diagnostic-test, other), by id, not by the name shown). " +
         "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), the institutions or journals with the most works on a topic (institutions or sources + topic_ids: ranked by their works on it, works_in_topic), institutions of a type in a country. " +
         "Author results include current institutions, h-index and top topics so the right person can be picked when names collide.",
       inputSchema: {
@@ -805,7 +818,7 @@ export function createServer(ctx: ServerContext): McpServer {
       title: "Get author, institution, source, topic, funder, publisher or clinical trial",
       description:
         "Fetch the full profile of one non-work entity by OpenAlex ID, or by ORCID (authors), ROR (institutions), ISSN (sources), or registry number (clinical-trials: NCT01131676, nct:NCT01131676, ISRCTN…, a EudraCT number). " +
-        "Includes works and citation counts, h-index, works/citations by year, top topics, affiliation history (authors), and identifiers.",
+        "Includes works and citation counts, h-index, works/citations by year, top topics, affiliation history (authors), and identifiers. A clinical trial lists the papers that report its results (results_works): open one with get_work to read what the trial found.",
       inputSchema: {
         entity_type: entityEnum.describe("Which kind of entity the ID refers to."),
         id: z.string().min(1).max(300).describe("OpenAlex ID (A5067184382, I27837315, S137773608, T10102, F…, P…, R…), ORCID, ROR, ISSN, or a trial registry number."),
@@ -816,7 +829,11 @@ export function createServer(ctx: ServerContext): McpServer {
       run("get_entity", async () => {
         const kind = args.entity_type as EntityType;
         const e = await client.get(entityPath(kind, args.id));
-        return ok(shapeEntity(kind, e, true) as Record<string, any>);
+        const shaped = shapeEntity(kind, e, true) as Record<string, any>;
+        // What a trial found is in its results papers: name them, most cited first, so the reader can pick the ones to open
+        // (oxjob #3264: given bare W ids, Claude recited the findings from memory). One list call; if it fails, the ids stay.
+        const papers = kind === "clinical-trials" ? await trialResultsWorks(client, e.results_works ?? []).catch(() => null) : null;
+        return ok(papers?.length ? { ...shaped, results_works: papers } : shaped);
       })()
   );
 
