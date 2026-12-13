@@ -74,7 +74,7 @@ Profile curation (the connected user's own OpenAlex author profile):
 - search_works with for_author=<A id>: the audit view. Each work carries this_authorship (the byline, raw affiliations, raw ORCID) and coauthors, and page 1 carries a profile summary.
 - find_candidate_works: works probably theirs but missing from the profile, from bylines (the name ladder), ORCID, and same-name sibling profiles.
 - resolve_references with author_id: reconcile a CV or publication list; each match says whether it is on the profile and which byline to attach.
-- submit_curations / list_my_curations: submit add_work, remove_work, set_display_name, set_full_name, set_orcid, remove_orcid, cancel; track status.
+- submit_curations / list_my_curations: submit add_work, remove_work, set_display_name, set_orcid, remove_orcid, cancel; track status.
 
 Recipe for "make my profile accurate" / "fix my OpenAlex profile":
 1. get_my_account. No claimed profile: find it with search_entities (authors), show the user the candidates (name, institutions, works count, a few titles) and confirm; then claim_author_profile. When claim_eligibility is "review", first suggest adding a university email to the account (instant) or ORCID sign-in; otherwise collect a link (or DOI) to one of their papers on that profile that lists the account email (a web page alone never passes). The claim is checked within minutes; curation waits for approval.
