@@ -47,6 +47,15 @@ describe("clinical trials", () => {
       results_works_count: 1, results_works: ["W2146264128"], interventions: ["BI 10773 low dose (Drug)"], sites_count: 615 });
   });
 
+  it("a stale status shows as the last known one, never as today's", async () => {
+    const { shapeEntity } = await import("../src/shape");
+    expect(shapeEntity("clinical-trials", TRIAL)).toMatchObject({ status: "Completed" });
+    expect(shapeEntity("clinical-trials", TRIAL)).not.toHaveProperty("last_known_status");
+    const stale: any = shapeEntity("clinical-trials", { ...TRIAL, status: null, last_known_status: { display_name: "Recruiting" } });
+    expect(stale.status ?? null).toBeNull();
+    expect(stale.last_known_status).toBe("Recruiting");
+  });
+
   it("search_entities searches trials with a country, in the trials' own order", async () => {
     const { mcp, get } = await connect();
     const out = body(await mcp.callTool({ name: "search_entities", arguments: { entity_type: "clinical-trials", query: "empagliflozin", country: "gb" } }));

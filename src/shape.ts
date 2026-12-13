@@ -327,7 +327,10 @@ function shapeTrial(e: any, full: boolean, common: Record<string, any>) {
     name: common.name,
     acronym: e.acronym ?? null,
     registration_number: e.registration_number ?? null,
-    status: e.status?.display_name ?? e.last_known_status?.display_name ?? null,
+    // No current status: the record went stale (ClinicalTrials.gov's "Unknown") or the registry gives none. The last one
+    // stated comes under its own name, so an old "Recruiting" never reads as open today.
+    status: e.status?.display_name ?? null,
+    last_known_status: e.status ? undefined : e.last_known_status?.display_name ?? undefined,
     phases: e.phases ?? [],   // numbers: 0 is ClinicalTrials.gov's Early Phase 1, [1, 2] a combined Phase 1/2
     conditions: (e.conditions ?? []).slice(0, full ? 20 : 5),
     interventions: (e.interventions ?? []).slice(0, full ? 20 : 5)
@@ -352,7 +355,6 @@ function shapeTrial(e: any, full: boolean, common: Record<string, any>) {
     eligibility: full ? e.eligibility ?? null : undefined,
     investigators: full ? (e.investigators ?? []).slice(0, 20).map((i: any) => i?.author?.display_name ?? i?.raw_author_name).filter(Boolean) : undefined,
     results_works: full ? trialWorks(e.results_works) : undefined,
-    protocol_works: full ? trialWorks(e.protocol_works) : undefined,
     doi: e.doi ?? null,
     openalex_url: common.openalex_url,
   });
