@@ -15,9 +15,12 @@ const TRIAL = {
   enrollment: 7064, start_date: "2010-07-01", countries: ["DE", "GB"], sites_count: 615, ids: { nct: "NCT01131676" },
 };
 
-async function connect() {
+const PAPER = { id: "https://openalex.org/W2146264128", doi: "https://doi.org/10.1056/nejmoa1504720", publication_year: 2015,
+  display_name: "Empagliflozin, Cardiovascular Outcomes, and Mortality in Type 2 Diabetes", cited_by_count: 12000 };
+
+async function connect(works: () => any = () => ({ meta: { count: 1 }, results: [PAPER] })) {
   const get = vi.fn(async (path: string, _params: any = {}) =>
-    path === "/clinical-trials" ? { meta: { count: 1, page: 1, per_page: 10 }, results: [TRIAL] } : TRIAL);
+    path === "/works" ? works() : path === "/clinical-trials" ? { meta: { count: 1, page: 1, per_page: 10 }, results: [TRIAL] } : TRIAL);
   const client: any = { creditsUsed: 0, budgetNote: () => null, get, post: vi.fn() };
   const server = createServer({ client, users: null, account: null, features: {} });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -44,7 +47,26 @@ describe("clinical trials", () => {
     expect(get.mock.calls[0][0]).toBe("/clinical-trials/NCT01131676");
     expect(out).toMatchObject({ id: "R1000112421", registration_number: "NCT01131676", status: "Completed", phases: [3],
       masking: 2, lead_sponsor: "Boehringer Ingelheim", collaborators: ["Eli Lilly and Company"], secondary_ids: ["1245.25"],
-      results_works_count: 1, results_works: ["W2146264128"], interventions: ["BI 10773 low dose (Drug)"], sites_count: 615 });
+      results_works_count: 1, interventions: ["BI 10773 low dose (Drug)"], sites_count: 615 });
+  });
+
+  // oxjob #3264: given bare W ids, Claude recited a trial's findings from memory instead of opening its papers.
+  it("get_entity names the trial's results papers, and keeps their ids if that call fails", async () => {
+    const args = { entity_type: "clinical-trials", id: "NCT01131676" };
+    const { mcp, get } = await connect();
+    const out = body(await mcp.callTool({ name: "get_entity", arguments: args }));
+    expect(get.mock.calls[1][1]).toMatchObject({ filter: "ids.openalex:W2146264128", sort: "cited_by_count:desc" });
+    expect(out.results_works).toEqual([{ id: "W2146264128", title: PAPER.display_name, year: 2015, doi: PAPER.doi, cited_by_count: 12000 }]);
+    const down = await connect(() => { throw new Error("503"); });
+    expect(body(await down.mcp.callTool({ name: "get_entity", arguments: args })).results_works).toEqual(["W2146264128"]);
+  });
+
+  // oxjob #3264: without these names Claude tried lead_sponsor.id with a funder's ID, was refused, and gave up on trials.
+  it("search_entities names the filters that find a funder's, an institution's and a researcher's trials", async () => {
+    const { mcp } = await connect();
+    const text = (await mcp.listTools()).tools.find((t) => t.name === "search_entities")!.description!;
+    for (const f of ["funders.id", "awards.id", "institutions.lineage", "lead_sponsor.id", "investigators.institutions.id", "author.id",
+      "results_works_count", "has_posted_results", "to_primary_completion_date"]) expect(text).toContain(`${f}:`);
   });
 
   it("a stale status shows as the last known one, never as today's", async () => {
