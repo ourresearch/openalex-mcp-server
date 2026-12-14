@@ -455,8 +455,7 @@ export function registerCurationTools(server: McpServer, deps: CurationDeps) {
   const itemSchema = z.discriminatedUnion("action", [
     z.object({ action: z.literal("add_work"), work_id: z.string().min(2).max(300), raw_author_name: z.string().min(1).max(300).describe("The byline exactly as OpenAlex returns it (this_authorship.raw_author_name).") }),
     z.object({ action: z.literal("remove_work"), work_id: z.string().min(2).max(300) }),
-    z.object({ action: z.literal("set_display_name"), value: z.string().min(1).max(300) }),
-    z.object({ action: z.literal("set_full_name"), value: z.string().min(1).max(300).describe("Must be one of the author's existing raw bylines; it becomes the matching name for future works.") }),
+    z.object({ action: z.literal("set_display_name"), value: z.string().min(1).max(300).describe("The name shown on the profile, and the only name that can be corrected: full_name is computed from the works.") }),
     z.object({ action: z.literal("set_orcid"), value: z.string().min(9).max(60) }),
     z.object({ action: z.literal("remove_orcid"), value: z.string().min(9).max(60).describe("The ORCID being detached.") }),
     z.object({ action: z.literal("cancel"), curation_id: z.string().min(3).max(60).describe("A pending curation id from list_my_curations.") }),
@@ -468,7 +467,7 @@ export function registerCurationTools(server: McpServer, deps: CurationDeps) {
       title: "Submit profile corrections",
       description:
         "Submit corrections to the user's claimed author profile as OpenAlex curations, up to 100 per call: add_work (attach a byline on a work to the profile), remove_work (detach the profile from a work), " +
-        "set_display_name, set_full_name (the name used to match future works), set_orcid, remove_orcid, and cancel (withdraw a pending curation). " +
+        "set_display_name, set_orcid, remove_orcid, and cancel (withdraw a pending curation). " +
         "Every correction is reversible by the opposite action, even while the first is still pending (the newest correction for an item wins), and each item succeeds or fails on its own. " +
         "Only submit what the user has agreed to: propose removes and adds with the evidence first, ask about anything that does not clearly fit. " +
         "Adds are capped at 1,000 per rolling 24 hours. " + LATENCY_NOTE,
