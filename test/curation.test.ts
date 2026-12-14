@@ -13,6 +13,7 @@ describe("toPayload", () => {
       entity: "works", entity_id: "https://openalex.org/W4404012345", property: "authorships.author.id", action: "remove", value: "https://openalex.org/A5023888391",
     });
     expect(toPayload({ action: "set_display_name", value: " John Smith " }, A)).toMatchObject({ entity: "authors", property: "display_name", action: "replace", value: "John Smith", entity_id: "https://openalex.org/A5023888391" });
+    expect(toPayload({ action: "set_full_name", value: "John W. Smith" }, A)).toMatchObject({ property: "full_name", action: "replace" });
     expect(toPayload({ action: "set_orcid", value: "0000000208899220" }, A)).toMatchObject({ property: "orcid", action: "replace", value: "https://orcid.org/0000-0002-0889-9220" });
     expect(toPayload({ action: "remove_orcid", value: "https://orcid.org/0000-0002-1825-0097" }, A)).toMatchObject({ property: "orcid", action: "remove", value: "https://orcid.org/0000-0002-1825-0097" });
   });

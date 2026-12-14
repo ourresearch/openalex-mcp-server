@@ -17,6 +17,7 @@ export type CurationItem =
   | { action: "add_work"; work_id: string; raw_author_name: string }
   | { action: "remove_work"; work_id: string }
   | { action: "set_display_name"; value: string }
+  | { action: "set_full_name"; value: string }
   | { action: "set_orcid"; value: string }
   | { action: "remove_orcid"; value: string }
   | { action: "cancel"; curation_id: string };
@@ -42,12 +43,13 @@ export function toPayload(item: Exclude<CurationItem, { action: "cancel" }>, aut
     }
     case "remove_work":
       return { entity: "works", entity_id: workUrl(item.work_id), property: "authorships.author.id", action: "remove", value: author };
-    case "set_display_name": {
+    case "set_display_name":
+    case "set_full_name": {
       const v = (item.value ?? "").trim();
       if (!v) throw new CurationItemError(`${item.action} needs a non-empty value.`);
       if (v.length > 300) throw new CurationItemError(`${item.action} value is too long.`);
       if (/[\u0000-\u001f\u007f]/.test(v)) throw new CurationItemError(`${item.action} value contains control characters.`);
-      return { entity: "authors", entity_id: author, property: "display_name", action: "replace", value: v };
+      return { entity: "authors", entity_id: author, property: item.action === "set_display_name" ? "display_name" : "full_name", action: "replace", value: v };
     }
     case "set_orcid":
     case "remove_orcid": {
