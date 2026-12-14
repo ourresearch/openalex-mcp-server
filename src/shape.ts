@@ -179,6 +179,8 @@ export function shapeWork(w: any, opts: ShapeWorkOptions = {}) {
     base.related_works = (w.related_works ?? []).slice(0, 5).map((r: string) => shortId(r));
     base.pmid = w.ids?.pmid ? String(w.ids.pmid).replace(/^.*\//, "") : null;
     base.pmcid = w.ids?.pmcid ? String(w.ids.pmcid).replace(/^.*\//, "") : null;
+    // oxjob #2177: only the URL goes, since an old-style id has a slash of its own (hep-th/9901001).
+    base.arxiv = w.ids?.arxiv ? String(w.ids.arxiv).replace(/^https?:\/\/arxiv\.org\/abs\//i, "") : null;
     base.has_fulltext = w.has_fulltext ? true : null;
     base.updated_date = w.updated_date ? String(w.updated_date).slice(0, 10) : null;
   } else {

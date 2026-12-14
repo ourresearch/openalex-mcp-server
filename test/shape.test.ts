@@ -198,6 +198,13 @@ describe("shapeWork", () => {
     expect(s.authors_total).toBeUndefined();
   });
 
+  it("full shape carries the arXiv id, an old-style one with its archive (oxjob #2177)", () => {
+    const arxiv = (url?: string) => (shapeWork({ ...sampleWork, ids: { arxiv: url } }, { full: true }) as any).arxiv;
+    expect(arxiv("https://arxiv.org/abs/0704.0028")).toBe("0704.0028");
+    expect(arxiv("https://arxiv.org/abs/hep-th/9901001")).toBe("hep-th/9901001");
+    expect(arxiv()).toBeUndefined();
+  });
+
   it("full shape says an author's type when the API types it, and nothing for untyped authors (oxjob #2540)", () => {
     const agent = { author: { id: "https://openalex.org/A9", display_name: "AIRev 2", type: "software-agent" }, institutions: [], author_position: "first" };
     const s = shapeWork({ ...sampleWork, authorships: [agent, ...sampleWork.authorships] }, { full: true }) as any;
