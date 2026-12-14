@@ -107,9 +107,9 @@ const FEEDBACK: Record<string, string> = {
   cant_tell: `we could not confirm their link ties their email to this profile; ${PAPER}`,
 };
 const FASTEST_FIX = "Fastest fix: add a university email to the account in Settings at openalex.org (they keep their current email); the claim is then approved right away.";
-/** The university-email tip, unless the send-back says it can't help (as in users-api's email). */
+/** The university-email tip, unless the send-back says it can't help (as in users-api's email) or the account has one. */
 const NO_TIP = new Set(["merged_profile", "already_owned", "institution_email_unclear"]);
-const fastestFix = (code?: string | null) => (code && NO_TIP.has(code) ? "" : `${FASTEST_FIX} `);
+const fastestFix = (code?: string | null, hasOne?: string | null) => (hasOne || (code && NO_TIP.has(code)) ? "" : `${FASTEST_FIX} `);
 
 function shapeClaim(c: MeRecord["claim"]) {
   if (!c) return null;
@@ -187,7 +187,9 @@ export function registerCurationTools(server: McpServer, deps: CurationDeps) {
             : me.claim?.decision === "pending"
               ? "Claim being checked (usually a few minutes); call get_my_account again shortly."
               : me.claim?.decision === "needs_evidence"
-                ? `Claim needs one more thing: ${FEEDBACK[me.claim.feedback_code ?? ""] ?? FEEDBACK.cant_tell}. ${fastestFix(me.claim.feedback_code)}Or ask for a new link and call claim_author_profile again.`
+                ? `Claim needs one more thing: ${FEEDBACK[me.claim.feedback_code ?? ""] ?? FEEDBACK.cant_tell}. ${fastestFix(me.claim.feedback_code, me.claim_check_email)}Or ask for a new link and call claim_author_profile again.`
+                : me.claim_check_email
+                  ? `No claimed profile. Find it with search_entities (authors), confirm with the user, then claim_author_profile with no evidence: we check ${me.claim_check_email} against the profile within minutes.`
                 : me.claim_eligibility === "review"
                   ? `No claimed profile. Find it with search_entities (authors) and confirm with the user. ${FASTEST_FIX} Otherwise ask for a link (or DOI) to one of their papers on that profile that lists their account email, then claim_author_profile. A web page alone never passes.`
                   : "No claimed profile. Find it with search_entities (authors), confirm with the user, then claim_author_profile.",
@@ -234,10 +236,10 @@ export function registerCurationTools(server: McpServer, deps: CurationDeps) {
         if (status.claimed) return fail(`${aid} is already claimed by another account. If it is the user's profile, they should contact support@openalex.org.`);
         const eligibility = me.claim_eligibility ?? "unknown";
         const text = (evidence ?? "").trim();
-        if (eligibility === "review" && !/(https?:\/\/|www\.|10\.\d{4,}\/|\.[a-z]{2,}\/)/i.test(text)) {
+        if (eligibility === "review" && !me.claim_check_email && !/(https?:\/\/|www\.|10\.\d{4,}\/|\.[a-z]{2,}\/)/i.test(text)) {
           return fail(`This account has no university email, so the claim needs a link. ${FASTEST_FIX} Otherwise ask the user for a link (or DOI) to one of their papers on this profile that lists their OpenAlex account email, then call again with it as evidence. A web page alone never passes.`);
         }
-        const sent = text || `Claimed through the OpenAlex connector${deps.account?.clientName ? ` (${deps.account.clientName})` : ""}; account email on a trusted domain.`;
+        const sent = text || `Claimed through the OpenAlex connector${deps.account?.clientName ? ` (${deps.account.clientName})` : ""}; ${me.claim_check_email ? "please check the account's university email" : "account email on a trusted domain"}.`;
         const r = await api.claimAuthor(me.id, aid, sent);
         let claim: MeRecord["claim"] = null;
         if (!r.auto_approved) {
@@ -258,7 +260,7 @@ export function registerCurationTools(server: McpServer, deps: CurationDeps) {
           next_step: decision === "approved"
             ? "Approved. The account now owns this profile: audit it with search_works(author_ids=[id], for_author=id) and find_candidate_works, then submit_curations."
             : decision === "needs_evidence"
-              ? `Not approved yet: ${FEEDBACK[claim?.feedback_code ?? ""] ?? FEEDBACK.cant_tell}. ${fastestFix(claim?.feedback_code)}Or ask for a different link and call claim_author_profile again.`
+              ? `Not approved yet: ${FEEDBACK[claim?.feedback_code ?? ""] ?? FEEDBACK.cant_tell}. ${fastestFix(claim?.feedback_code, me.claim_check_email)}Or ask for a different link and call claim_author_profile again.`
               : "Still being checked. The user also gets the answer by email; check back with get_my_account in a minute.",
         }));
       })()

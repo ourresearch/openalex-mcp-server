@@ -38,6 +38,7 @@ Corpus: default = curated core (~300M works; ~332M with include_parts=true, whic
 /topics         - Subject classifications (4-level hierarchy: domain > field > subfield > topic)
 /publishers     - Publishing organizations
 /funders        - Funding agencies
+/awards         - Research grants (filter by funder.id, funder_award_id, start_year, institution_awarded.id)
 /locations      - Every harvested copy of a work, one row per copy (ids like doi:10.7717/peerj.4375, case-sensitive)
 ```
 

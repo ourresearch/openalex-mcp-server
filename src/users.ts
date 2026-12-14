@@ -48,6 +48,8 @@ export interface MeRecord {
   claim: ClaimRecord | null;
   /** Added by users-api for the connector (#1269 Phase 0); absent on older deploys. */
   claim_eligibility?: "instant" | "review";
+  /** With "review": a university address users-api checks against the profile, no link needed (#3382). */
+  claim_check_email?: string | null;
   [k: string]: any;
 }
 

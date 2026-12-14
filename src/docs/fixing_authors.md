@@ -13,9 +13,9 @@ Authors are the big self-serve exception to the [ticket-based default](/access/f
 2. Go to your author page: search for your name and open the best match.
 3. Click **Claim** near the top of the page.
 
-There are three ways to prove the profile is yours. The first two are instant.
+There are three ways to prove the profile is yours. The first two are usually instant.
 
-- **A university email on your account.** If any verified email on your account is from a university, a research institute or a government agency, your claim is approved right away. Your account can have several emails: keep your current one and add your university email in [Settings](https://openalex.org/settings). This is by far the easiest way.
+- **A university email on your account.** If any verified email on your account is from a university, a research institute or a government agency, your claim is usually approved right away. At some universities, the claim window shows **Check my email** instead: click it, and we check within a few minutes that the profile is at that university now. Your account can have several emails: keep your current one and add your university email in [Settings](https://openalex.org/settings). This is by far the easiest way.
 - **ORCID.** If the profile carries your ORCID iD, click **Link your ORCID** in the claim window and sign in to ORCID. Your claim is approved right away. Or link your ORCID in [Settings](https://openalex.org/settings/profile): if a profile carries your iD, we claim it for you.
 - **One of your papers that shows your email.** Otherwise, send a link to a paper or preprint on this profile that lists the email address of your OpenAlex account (its DOI is enough). The paper must be on the profile you are claiming, with you as an author. A web page alone is not enough, not even your page on a university's website: anyone who can edit a page can put any name on it. Anyone can type any name into an account; the email is the one thing we have checked.
 
