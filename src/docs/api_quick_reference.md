@@ -241,7 +241,7 @@ def fetch_with_retry(url, max_retries=5):
         if response.status_code == 200:
             return response.json()
         if response.status_code == 429 and '"daily_budget"' in response.text:
-            raise Exception("Daily budget spent; it resets at midnight UTC")
+            raise Exception(f"Daily budget spent; it refills in {response.headers.get('X-RateLimit-Reset')} s")
         if response.status_code in [429, 500, 502, 503, 504]:
             # Wait Retry-After when sent (capped), else back off exponentially
             time.sleep(min(float(response.headers.get("Retry-After", 2 ** attempt)), 60))

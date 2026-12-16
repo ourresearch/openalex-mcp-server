@@ -13,9 +13,9 @@
   },
   "api_quick_reference": {
     "url": "https://help.openalex.org/api/llm-quick-reference/",
-    "sha": "2d69beb73342e6dc",
-    "fetched_at": "2026-12-14",
-    "bytes": 13243
+    "sha": "71ff953dc19c0b00",
+    "fetched_at": "2026-12-16",
+    "bytes": 13278
   },
   "fixing_authors": {
     "url": "https://help.openalex.org/access/fixing-errors/authors/",
