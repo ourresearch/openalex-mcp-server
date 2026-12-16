@@ -323,9 +323,9 @@ const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 function resetPhrase(seconds: number | undefined): string {
   if (!seconds || seconds <= 0) return "";
-  if (seconds < 3600) return ` It resets in about ${Math.max(1, Math.round(seconds / 60))} minutes (midnight UTC).`;
+  if (seconds < 3600) return ` It resets in about ${Math.max(1, Math.round(seconds / 60))} minutes.`;
   const hours = Math.ceil(seconds / 3600);
-  return ` It resets in about ${hours} hour${hours === 1 ? "" : "s"} (midnight UTC).`;
+  return ` It resets in about ${hours} hour${hours === 1 ? "" : "s"}.`;
 }
 
 /** Warn when under 20% or under 2,000 credits; silent otherwise. Exported for tests. */
