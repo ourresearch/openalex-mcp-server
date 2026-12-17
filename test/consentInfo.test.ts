@@ -23,6 +23,12 @@ describe("consentInfo", () => {
       .toMatchObject({ client_name: "Claude", verified: true, registration: "dcr" });
     expect(consentInfo(req("aB3dEfGhIjKlMnOp", "https://claude.ai/api/mcp/auth_callback/x"), "Claude", 600))
       .toMatchObject({ verified: false });
+    expect(consentInfo(req("https://www.perplexity.ai/.well-known/mcp-client.json", "https://www.perplexity.ai/rest/connections/oauth_callback"), "x", 600))
+      .toMatchObject({ client_name: "Perplexity", verified: true, registration: "cimd", client_id_host: "www.perplexity.ai" });
+    expect(consentInfo(req("aB3dEfGhIjKlMnOp", "https://enterprise.perplexity.com/rest/connections/oauth_callback"), "x", 600))
+      .toMatchObject({ client_name: "Perplexity", verified: true, registration: "dcr" });
+    expect(consentInfo(req("aB3dEfGhIjKlMnOp", "https://perplexity.ai.attacker.example/rest/connections/oauth_callback"), "Perplexity", 600))
+      .toMatchObject({ verified: false });
   });
 
   it("never verifies a loopback or app-scheme destination, even with a known client_id: any local program could send it", () => {
@@ -63,6 +69,9 @@ describe("destinationKind (#2323 step 3)", () => {
     for (const [uri, kind] of [
       ["https://claude.ai/api/mcp/auth_callback", "vendor"], ["https://claude.com/api/mcp/auth_callback", "vendor"],
       ["https://chatgpt.com/connector_platform_oauth_redirect", "vendor"],
+      ["https://www.perplexity.ai/rest/connections/oauth_callback", "vendor"],
+      ["https://testing.perplexity.com/rest/connections/oauth_callback", "vendor"],
+      ["https://www.perplexity.ai/rest/connections/other", "web"],
       ["http://localhost:1/cb", "loopback"], ["http://127.0.0.1:9/cb", "loopback"], ["http://[::1]:9/cb", "loopback"],
       ["cursor://anysphere.cursor-mcp/oauth/callback", "app"], ["com.example.app:/cb", "app"],
       ["https://attacker.example/cb", "web"], ["https://claude.ai/api/mcp/auth_callback?x=1", "web"],

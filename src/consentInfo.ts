@@ -24,6 +24,16 @@ const VERIFIED_REDIRECT_URIS: Record<string, string> = {
   "https://claude.ai/api/mcp/auth_callback": "Claude",
   "https://claude.com/api/mcp/auth_callback": "Claude",
   "https://chatgpt.com/connector_platform_oauth_redirect": "ChatGPT",
+  // Perplexity's eight, as its client metadata document lists them (https://www.perplexity.ai/.well-known/mcp-client.json,
+  // read 2026-12-17). Every host is Perplexity's own (oxjob #1294).
+  "https://www.perplexity.ai/rest/connections/oauth_callback": "Perplexity",
+  "https://www.perplexity.com/rest/connections/oauth_callback": "Perplexity",
+  "https://enterprise.perplexity.ai/rest/connections/oauth_callback": "Perplexity",
+  "https://enterprise.perplexity.com/rest/connections/oauth_callback": "Perplexity",
+  "https://staging.perplexity.ai/rest/connections/oauth_callback": "Perplexity",
+  "https://staging.perplexity.com/rest/connections/oauth_callback": "Perplexity",
+  "https://testing.perplexity.ai/rest/connections/oauth_callback": "Perplexity",
+  "https://testing.perplexity.com/rest/connections/oauth_callback": "Perplexity",
 };
 
 export interface ConsentInfo {
