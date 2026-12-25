@@ -8,7 +8,7 @@ import { OpenAlexError, type OpenAlexClient } from "./openalex";
 import { arxivDoi, InvalidIdError, shortId, workPath } from "./ids";
 import { matchFreeText, type FreeTextMatch } from "./references";
 import type { SameWorkAnswer, SameWorkJudge } from "./sameWork";
-import { countWords, extractDoi, extractYear, titleWords } from "./text";
+import { countWords, extractDoi, extractYear, titleWords, venueCoverage } from "./text";
 
 export type IdKind = "doi" | "pmid" | "pmcid" | "arxiv" | "openalex";
 
@@ -277,10 +277,41 @@ export function sameTitle(a: string | null | undefined, b: string | null | undef
   return !!ka && !!kb && (ka === kb || ka === main(b!) || kb === main(a!));
 }
 
+const ABOUT_TYPES = new Set(["book-review", "peer-review", "erratum"]);
+const REVIEW_TITLE = /^\W*(?:book reviews?\b|reviews? ?(?:of\b|:))/i;
+/**
+ * "Retracted: ..." is not here: it usually heads the retracted article's own record, which is the work cited. Nor is IEEE's
+ * "Notice of Retraction: ...", for the same reason.
+ */
+const NOTICE_TITLE = /^\W*(?:retraction(?: notice| note)?(?: to\b| for\b| of\b|:| ?[-–—]|$)|withdrawal notice\b|(?:publisher|author)(?:['’]s)? correction\b|corrections?(?: to\b|:|$)|errat(?:um|a)\b|corrigend(?:um|a)\b|addendum\b|(?:editorial )?expression of concern\b)/i;
+/** How a citation says it cites a review; not any "review", which journals and publishers have in their names. */
+const REVIEW_WORDS = /book reviews?(?!\p{L})|(?:^|[.:;,([“"] ?)rev(?:iews?|\.) of(?!\p{L})|\[[^[\]]{0,40}review|\(review\)|(?<!\p{L})(?:reviews?:|reviewed|review essay|review for|rezension|recensi[oó]n|recensione|rese[nñ]a|compte rendu)(?!\p{L})/giu;
+const NOTICE_WORDS = /(?<!\p{L})(?:errat(?:um|a)|corrigend(?:um|a)|corrections?|retraction|withdrawal|addendum|expression of concern)(?!\p{L})/giu;
+
+/**
+ * Whether a work is only about the one the citation describes: a review of it, or an erratum or a retraction notice, which
+ * OpenAlex may hold without the work itself. Not when the citation says that it cites the review or the notice, in words
+ * beyond those of the title under review, nor, for a review, when it names the journal the review is in, as no citation
+ * of the book does. A notice is in the journal of the article it is about, so there the journal says nothing.
+ */
+export function isAboutTheWork(citation: string, w: any): boolean {
+  const title = String(w.display_name ?? "");
+  const notice = NOTICE_TITLE.test(title);
+  if (!notice && !ABOUT_TYPES.has(w.type) && !REVIEW_TITLE.test(title)) return false;
+  // A title that says what it is, printed in full: "Review of particle physics", "A Review of: ...", "Erratum: ...".
+  const words = (s: string) => ` ${titleWords(s).join(" ")} `;
+  if ((notice || /^\W*(?:a )?(?:book )?review/i.test(title)) && words(citation).includes(words(title))) return false;
+  const count = (s: string) => (s.match(notice || w.type === "erratum" ? NOTICE_WORDS : REVIEW_WORDS) ?? []).length;
+  if (count(citation) > count(title.replace(NOTICE_TITLE, "").replace(REVIEW_TITLE, ""))) return false;
+  const venue = w.primary_location?.source?.display_name ?? w.primary_location?.raw_source_name ?? null;
+  return notice || venueCoverage(citation, venue, title) <= 0.5;
+}
+
 const round = (p: number) => Number(p.toFixed(2));
 
 const NOT_FOUND = "Not found in OpenAlex. OpenAlex doesn't hold every work, so a real reference can be missing from it.";
 const CANT_TELL = "There is too little to go on to say whether this is the work described: compare them yourself.";
+const ABOUT_THE_WORK = "This is a review of the work described, or a notice about it, not the work itself, which may be missing from OpenAlex.";
 const NO_JEV = "The check that compares a reference with a work didn't answer, so this match is unconfirmed: compare them yourself or try again.";
 export const COULD_NOT_CHECK = "This reference couldn't be checked and wasn't charged. Send it again.";
 
@@ -351,9 +382,11 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
     if (same.picked && same.p >= UNCERTAIN_P) {
       const { p } = same;
       const work = works[same.best]!;
-      return answer(p >= FOUND_P ? "found" : "uncertain", {
-        work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: p >= FOUND_P ? "" : CANT_TELL,
-        idStatus: (w) => (w.id === work.id ? (p >= FOUND_P ? "match" : "uncertain") : p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
+      const about = isAboutTheWork(text, work);
+      const found = p >= FOUND_P && !about;
+      return answer(found ? "found" : "uncertain", {
+        work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: about ? ABOUT_THE_WORK : found ? "" : CANT_TELL,
+        idStatus: (w) => (w.id === work.id ? (found ? "match" : "uncertain") : found && p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
       });
     }
     none = same.none ?? 0;
@@ -365,7 +398,8 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
 
   // Only Jev can say "found": the matcher's fallback, a title score, is a "maybe".
   const byJev = m.matcher === "jev";
-  const found = !!m.work && byJev && m.match_p! >= FOUND_P;
+  const about = !!m.work && isAboutTheWork(text, m.work);
+  const found = !!m.work && byJev && m.match_p! >= FOUND_P && !about;
   const idStatus = (w: any): IdentifierStatus => {
     if (w.id === m.work?.id) return found ? "match" : "uncertain";
     if (m.work && sameTitle(w.display_name, m.work.display_name)) return "uncertain";   // two records of one work
@@ -375,7 +409,7 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
   if (m.work) {
     return answer(found ? "found" : "uncertain", {
       ...searched, work: m.work, on: "text", p: byJev ? m.match_p : undefined, credits: byJev ? CREDITS_TEXT_SEARCHED : 0,
-      note: found ? "" : byJev ? CANT_TELL : NO_JEV,
+      note: found ? "" : about ? ABOUT_THE_WORK : byJev ? CANT_TELL : NO_JEV,
     });
   }
   // Nothing found, but a printed ID's work was not ruled out: it is the best candidate there is.

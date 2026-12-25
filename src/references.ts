@@ -5,14 +5,15 @@
  * all its words (title.search), and so is its main title when it reads "Main title: subtitle" (book records often
  * hold only the main title). Only when that finds no convincing match do the fallbacks run, in parallel: any of the
  * guess's six most distinctive words (an OR, which survives a typo, a glued surname or a symbol the record stores
- * differently, like Livak's 2^-ΔΔCT), the guess within the cited year +-1 (a short title shared by many papers), and
- * the next guess that isn't a venue.
+ * differently, like Livak's 2^-ΔΔCT), the guess within the cited year +-1 (a short title shared by many papers),
+ * the next guess that isn't a venue, and the volume, first page and year the citation states: chemistry and physics lists
+ * print no title ("J. Smith, Phys. Rev. D 74, 085006 (2006)"), so numbers are all they can be found by (oxjob #3401).
  * Scoring: each candidate is scored on how much of the best-fitting guess its title holds, how much of its title the
  * citation holds, year, authors, venue, volume/first page (which pick the right copy of a co-published article), and
  * its type (a review, a peer review or a journal's front matter is not the cited work).
  */
 import { OpenAlexError, pulledParams, type OpenAlexClient, type ListResponse } from "./openalex";
-import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, contentTokens, inOtherScript, searchTokens, venueness, venueCoverage, tokenKey, mainTitle, plainWords } from "./text";
+import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, titleWords, tokens, contentTokens, inOtherScript, searchTokens, venueness, venueCoverage, tokenKey, mainTitle, plainWords, volumePages, unexplainedWords, type VolumePage } from "./text";
 import { MAX_CANDIDATES, type SameWorkJudge, type SameWorkAnswer } from "./sameWork";
 
 export type MatchLabel = "exact" | "likely" | "uncertain" | "none";
@@ -52,6 +53,8 @@ const GENERIC = new Set(("analysis study studies using use based new effect effe
 /** The proxy throttles title searches with more than 5 OR/AND/NOT, so the fallback ORs at most six words. */
 const OR_WORDS = 6;
 const PER_PAGE = 10;
+/** Common numbers (volume 99, page 47) belong to about 15 works in three years. */
+const NUMBERS_PER_PAGE = 25;
 
 export function orFallbackWords(guess: string): string[] {
   const words = searchTokens(guess);
@@ -122,6 +125,38 @@ function scoreCandidates(input: string, guesses: Guess[], works: any[]): Scored[
       + 0.01 * Math.log10(1 + (w.cited_by_count ?? 0));
     return { w, precision: container ? precision * 0.5 : precision, recall, yearOk, authorOk, score, vetoed, pagesDisagree: citeNumbers.size >= 2 && !!page && !pageOk && !volumeOk };
   }).sort((a, b) => b.score - a.score);
+}
+
+const authorNames = (w: any): string[] => (w.authorships ?? []).map((a: any) => String(a?.author?.display_name ?? a?.raw_author_name ?? ""));
+const venueName = (w: any): string | null => w.primary_location?.source?.display_name ?? w.primary_location?.raw_source_name ?? null;
+
+/** Whether a record has a volume and first page the citation states, in the cited year or one beside it. */
+function hasNumbers(w: any, places: VolumePage[], year: number | null): boolean {
+  const same = (a: unknown, b: string) => String(a ?? "").toLowerCase().replace(/^0+(?=.)/, "") === b.toLowerCase().replace(/^0+(?=.)/, "");
+  return year !== null && w.publication_year != null && Math.abs(w.publication_year - year) <= 1
+    && places.some((p) => same(w.biblio?.volume, p.volume) && same(w.biblio?.first_page, p.page));
+}
+
+/**
+ * Whether the citation prints a title that isn't this work's: a made-up reference may carry a real paper's numbers,
+ * authors and journal under another title, and Jev must not be led to that paper by its numbers. One word is a title:
+ * with "Kelp" or "Drift" in place of the real one, Jev picked the paper that has the numbers 6 times in 30.
+ */
+function printsAnotherTitle(input: string, w: any): boolean {
+  const words = unexplainedWords(input, authorNames(w), venueName(w));
+  const own = tokens(w.display_name);
+  const others = words.filter((x) => !own.has(x)).length;
+  return others * 2 > words.length;
+}
+
+/** A cited author, or the venue's whole name. */
+const NUMBERS_FIT = 0.5;
+
+/** How well a work found by its numbers fits the rest of the citation (0..1): does it name an author, and the venue? */
+function numbersFit(input: string, w: any): number {
+  const cited = new Set(titleWords(input));
+  const surnames = authorNames(w).map((n) => titleWords(n).at(-1) ?? "").filter((n) => n.length > 1);
+  return (surnames.some((n) => cited.has(n)) ? 0.5 : 0) + 0.5 * venueCoverage(input, venueName(w), w.display_name);
 }
 
 function label(best: Scored): MatchLabel {
@@ -205,6 +240,7 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   const year = extractYear(input);
   const years = year === null ? "" : `,publication_year:${year - 1}-${year + 1}`;
   const seen = new Map<string, any>();
+  const places = year === null ? [] : volumePages(input);
   const add = (lists: Array<any[] | null>) => { for (const ws of lists) for (const w of ws ?? []) if (w?.id && !seen.has(w.id)) seen.set(w.id, w); };
 
   // A failed search (say a guess the API can't parse) still lets the other searches answer; the tool errors only
@@ -220,7 +256,9 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   // Done after one round trip only on an exact, corroborated title whose pages don't contradict the citation (a
   // co-published article's other copies may sit beyond the first ten results).
   const top = scored[0];
-  const settled = top && label(top) === "exact" && (top.yearOk === true || top.authorOk === true) && !top.pagesDisagree;
+  // "Sykes et al., Angew. Chem. Int. Ed. 51 (2012) 4277" is not settled by a book called "Sykes".
+  const onlyAName = !!top && places.length > 0 && contentTokens(top.w.display_name ?? "").length < 2 && !hasNumbers(top.w, places, year);
+  const settled = top && label(top) === "exact" && (top.yearOk === true || top.authorOk === true) && !top.pagesDisagree && !onlyAName;
   if (!settled) {
     const fallbacks: Query[] = [];
     const words = orFallbackWords(first);
@@ -229,7 +267,15 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
     if (year !== null && !(firstResults && firstResults.length < PER_PAGE)) fallbacks.push(q(first, years));
     const next = guesses.find((g) => !g.primary && !g.venue);
     if (next) fallbacks.push(q(next.text, "", 5));
-    if (fallbacks.length) try { add(await search(client, fallbacks, fields, onFailure)); anyOk = true; } catch (e) { failure ??= e; }
+    // Nothing to gain when a work with these numbers is already here.
+    const numbered = places.length && !scored.some((s) => hasNumbers(s.w, places, year))
+      ? places.map((p) => ({ filter: `biblio.volume:${p.volume},biblio.first_page:${p.page}${years}`, per_page: NUMBERS_PER_PAGE })) : [];
+    const [titled, byNumbers] = await Promise.allSettled([search(client, fallbacks, fields, onFailure), search(client, numbered, fields, onFailure)]);
+    if (titled.status === "rejected") failure ??= titled.reason;
+    else if (fallbacks.length) { add(titled.value); anyOk = true; }
+    // A miss by numbers says nothing about the title, so when every title search failed it doesn't make up for them.
+    const hits = byNumbers.status === "fulfilled" ? byNumbers.value.flatMap((ws) => ws ?? []).filter((w) => !printsAnotherTitle(input, w)) : [];
+    if (hits.length) { add([hits]); anyOk = true; }
     scored = scoreCandidates(input, guesses, [...seen.values()]);
   }
   if (!anyOk && failure) throw failure;
@@ -241,7 +287,17 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   let jev: SameWorkAnswer | null = null;
   let verdict: FreeTextMatch["jev"];
   if (judge) {
-    const shown = scored.filter((s) => !s.vetoed).slice(0, MAX_CANDIDATES);
+    // A work with the citation's volume, page and year is worth asking about although no title guess fits it, as long as
+    // the citation prints no other title. Its rank is raised here only: without Jev, numbers alone decide nothing.
+    const ranked = scored.map((s) => {
+      const numbers = hasNumbers(s.w, places, year) && s.w.type !== "paratext" && !printsAnotherTitle(input, s.w);
+      const fit = numbers ? numbersFit(input, s.w) : 0;
+      return { s, numbers, fit, rank: s.score + fit };
+    }).filter((r) => r.numbers || !r.s.vetoed).sort((a, b) => b.rank - a.rank);
+    // The citation prints no title, and a work has its numbers and an author or the venue: what the title searches found
+    // only shares words with the venue's name.
+    const worth = ranked.some((r) => r.fit >= NUMBERS_FIT) ? ranked.filter((r) => r.numbers) : ranked;
+    const shown = worth.slice(0, MAX_CANDIDATES).map((r) => r.s);
     jev = shown.length ? await judge(input, year, shown.map((s) => s.w)) : null;
     if (shown.length) verdict = !jev ? "unavailable" : jev.picked ? "picked" : (jev.none ?? 0) > (jev.unknown ?? 0) ? "none" : "unknown";
     if (jev) {

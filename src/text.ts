@@ -67,9 +67,9 @@ export function titleCoverage(query: string, title: string | null | undefined): 
   return hit / t.size;
 }
 
-/** Pull a 4-digit year out of a citation string, if any. */
+/** The year a citation states, if any; one in parentheses first: in "63, 1815 (1989)" the other is a page. */
 export function extractYear(s: string): number | null {
-  const m = s.match(/\b(1[89]\d{2}|20\d{2})\b/);
+  const m = s.match(/\((1[89]\d{2}|20\d{2})[a-h]?[,)]/) ?? s.match(/\b(1[89]\d{2}|20\d{2})[a-h]?\b/);
   return m ? Number(m[1]) : null;
 }
 
@@ -294,4 +294,76 @@ export function guessSurnames(citation: string, title?: string): string[] {
       .filter((w) => w.length >= 3 && /^[A-ZÀ-Þ]/.test(w) && !["The", "And", "Journal", "Nature", "Science"].includes(w))
       .map((w) => w.toLowerCase())
   )].slice(0, 6);
+}
+
+// ---------------------------------------------------------------------------
+// Volume and first page: what a reference that prints no title is found by
+// ---------------------------------------------------------------------------
+
+export interface VolumePage { volume: string; page: string }
+
+const PAGE_LABEL = String.raw`(?:(?:pp?|pages?|art(?:icle)?(?:\.? ?(?:no|id|number))?)\.? ?|[SС](?:\. ?| ))`;
+const PAGE = String.raw`([a-z]{0,2}\d{1,16})[a-z]?(?![\p{L}\p{N}])(?!\.\d)( ?[–—-] ?[a-z]{0,2}\d)?`;
+/**
+ * "74, 085006", "351(9103):637-41", "128 (2020) 104", "46, no. 3, pp. 211", "39 1234": a volume, perhaps an issue and a
+ * year, a separator, a page. Wrapped in a lookahead so that readings may overlap ("1985, 289, 319" holds two). Every
+ * repeat is bounded, so the time is linear in the text.
+ */
+const VOLUME_PAGE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}]|\p{N}[./–—-])(?=(vol(?:ume)?\.? ?)?[A-H]?(\d{1,4})(?!\p{N})` +
+  String.raw`((?: ?\([^()]{1,20}\)){0,2}(?:,? ?(?:no|nr|issue|iss|№)\.? ?[\p{N}/–-]{1,9}(?: ?\([^()]{1,20}\))?)?)` +
+  String.raw`( ?[,:;.]? ?${PAGE_LABEL}| ?[,:;] ?| )${PAGE})`, "giu");
+/** What comes before a number that is an issue or a page, not a volume. */
+const NOT_VOLUME = /(?:^|[^\p{L}])(?:no|nr|issue|iss|№|pp?|pages?|art|article|chapter|chap|ch)\.? ?$/iu;
+const VOLUME_LABEL = /(?<!\p{L})(?:vol(?:ume)?|bd|т)\.? ?(\d{1,4})(?!\p{N})/iu;
+const LABELED_PAGE = new RegExp(String.raw`(?<!\p{L})${PAGE_LABEL}${PAGE}`, "iu");
+
+/**
+ * What reads as a volume and a first page (or article number) in a citation, likeliest first. Numbers with an issue, a
+ * label or a page range come before bare ones, and later ones before earlier: a title comes first.
+ */
+export function volumePages(citation: string, max = 2): VolumePage[] {
+  const s = citation.replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const year = String(extractYear(s) ?? "");
+  const found: Array<VolumePage & { score: number }> = [];
+  const add = (volume: string, page: string, score: number) => {
+    volume = volume.replace(/^0+(?=\d)/, "");
+    if (page !== year && !/^0+$/.test(page)) found.push({ volume, page, score });
+  };
+  for (const m of s.matchAll(VOLUME_PAGE)) {
+    const [, label, volume, between, sep, page, range] = m as unknown as [string, string?, string?, string?, string?, string?, string?];
+    if (NOT_VOLUME.test(s.slice(Math.max(0, m.index - 10), m.index))) continue;
+    // "2013;2013:123456" is a volume named after its year; "1985, 289" is a year and a volume.
+    if (volume === year && s.indexOf(year) === m.index) continue;
+    const score = (label ? 2 : 0) + (between ? 2 : 0) + (range || page!.length > 3 || /\p{L}/u.test(page! + sep!) ? 1 : 0)
+      - (sep === " " && !between ? 2 : 0);
+    add(volume!, page!, score);
+  }
+  // "Vol. 89, American Mathematical Society, 1994, p. 12": label and label, with anything between them.
+  const v = s.match(VOLUME_LABEL);
+  const p = v && s.slice(v.index! + v[0].length).match(LABELED_PAGE);
+  if (v && p) add(v[1]!, p[1]!, 3);
+  const seen = new Set<string>();
+  const byYear = found.every((f) => f.volume === year);
+  return found.filter((f) => byYear || f.volume !== year).reverse().sort((a, b) => b.score - a.score)
+    .filter(({ volume, page }) => { const k = `${volume} ${page}`.toLowerCase(); return !seen.has(k) && !!seen.add(k); })
+    .slice(0, max).map(({ volume, page }) => ({ volume, page }));
+}
+
+/** Whether a word belongs to a journal's abbreviated name, a publisher or a place, and so to no title. */
+const VENUE_ONLY = (w: string) => ABBREV.has(w) || VENUE_WORDS.test(w) || PLACE.test(w);
+
+/** Initials and acronyms: "WWK", "PNAS", "ApJ", "PhRvL". */
+const ACRONYM = /(?<!\p{L})(?:\p{Lu}{2,4}|\p{Lu}\p{Ll}+\p{Lu}\p{L}*)(?!\p{L})/gu;
+
+/**
+ * The words of a citation that neither a work's authors nor its venue account for, nor volume, page, journal
+ * abbreviations and acronyms. Its first word after any initials is left out too: a surname, which the record may spell another way. Nothing
+ * is left of a citation that prints no title; otherwise what is left is the title.
+ */
+export function unexplainedWords(citation: string, authors: string[], venue: string | null | undefined): string[] {
+  const text = citation.replace(/https?:\/\/\S+/gi, " ").replace(/\bet al\b/gi, " ");
+  const named = new Set([...authors, ...(text.match(ACRONYM) ?? []), text.match(/(?<!\p{L})\p{L}[\p{L}\p{M}'’-]{2,}/u)?.[0] ?? ""].flatMap((a) => [...titleWords(a), ...tokens(a)]));
+  const v = contentTokens(venue ?? "");
+  return contentTokens(text).filter((w) => !named.has(w) && !VENUE_ONLY(w) && !v.some((x) => x === w || x.startsWith(w) || (x.length >= 3 && w.startsWith(x))));
 }

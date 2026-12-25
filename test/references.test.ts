@@ -143,3 +143,74 @@ describe("what a miss rests on", () => {
     expect((await matchFreeText(client, citation, "id", async () => answer)).jev).toBe(jev);
   });
 });
+
+describe("a reference that prints no title", () => {
+  const PRD = "Physical review. D. Particles, fields, gravitation, and cosmology";
+  const thermal = work("W10", "Thermal operator and cutting rules at finite temperature", 2006, { author: "Fernando Brandt", venue: PRD, biblio: { volume: "74", first_page: "085006" } });
+  const same = work("W11", "Fish stocks of the northern shelf", 2006, { author: "Ada Kelp", venue: "Marine Policy", biblio: { volume: "74", first_page: "085006" } });
+  const citation = "F. Brandt, Phys. Rev. D 74, 085006 (2006)";
+  const numbered = (...works: any[]) => fakeClient((f) => (f.startsWith("biblio.") ? works : []));
+  const seen: any[][] = [];
+  const pickFirst = async (_c: string, _y: number | null, works: any[]) => { seen.push(works); return { picked: true, best: 0, p: 0.95, none: 0.05 }; };
+
+  it("is searched by volume, first page and year, beside the other fallbacks", async () => {
+    const named = work("W14", "Phys. Rev. D", 2004);
+    const { client, filters } = fakeClient((f) => (f.startsWith("biblio.") ? [same, thermal] : [named]));
+    const m = await matchFreeText(client, citation, "id", pickFirst);
+    expect(filters).toContain("biblio.volume:74,biblio.first_page:085006,publication_year:2005-2007");
+    expect(m.work.id).toBe(thermal.id);
+    expect(seen.at(-1)!.map((w) => w.id)).toEqual([thermal.id, same.id]);   // the author and the venue fit; a work named like the venue is left out
+  });
+  it("shows Jev every work with the numbers, best fit first", async () => {
+    const { client } = numbered(same, thermal);
+    await matchFreeText(client, "Phys. Rev. D 74, 085006 (2006)", "id", pickFirst);
+    expect(seen.at(-1)!.map((w) => w.id)).toEqual([thermal.id, same.id]);
+  });
+  it("accepts nothing on numbers alone: Jev may say none, and without Jev there is no match", async () => {
+    const { client } = numbered(thermal);
+    expect((await matchFreeText(client, citation, "id", async () => ({ picked: false, best: 0, p: 0.1, none: 0.9 }))).match).toBe("none");
+    expect((await matchFreeText(client, citation, "id", async () => null)).match).toBe("none");
+    expect((await matchFreeText(client, citation, "id")).match).toBe("none");
+  });
+  it("is an error, not a miss, when every title search failed and the numbers found nothing", async () => {
+    const { client } = fakeClient((f) => { if (f.startsWith("biblio.")) return []; throw new OpenAlexError("x", 500); });
+    await expect(matchFreeText(client, citation, "id")).rejects.toThrow("x");
+  });
+  it("is not settled by a work named like its author", async () => {
+    const book = work("W12", "Brandt", 2006, { type: "book" });
+    const { client } = fakeClient((f) => (f.startsWith("biblio.") ? [thermal] : [book]));
+    expect((await matchFreeText(client, "Brandt et al., Phys. Rev. D 74 (2006) 085006", "id", async (_c, _y, ws) => ({ picked: true, best: ws.findIndex((w) => w.id === thermal.id), p: 0.95 }))).work.id).toBe(thermal.id);
+  });
+  it("asks for two places at most, and for none when no year is stated", async () => {
+    const byNumber = async (c: string) => { const { client, filters } = numbered(); await matchFreeText(client, c, "id"); return filters.filter((f) => f.startsWith("biblio.")).length; };
+    expect(await byNumber("Brandt, Phys. Rev. D 74, 085006; 75, 12; 76, 13 (2006)")).toBe(2);
+    expect(await byNumber("Brandt, Phys. Rev. D 74, 085006")).toBe(0);
+  });
+  it("costs a reference whose title matched nothing more", async () => {
+    const { client, filters } = fakeClient(() => [work("W13", "Songbird migration in urban heat islands", 2019, { author: "Jo Smith" })]);
+    await matchFreeText(client, "Smith J. Songbird migration in urban heat islands. Ecology. 2019;570:123-130.", "id");
+    expect(filters).toHaveLength(1);
+  });
+});
+
+describe("a printed title with another paper's numbers", () => {
+  const fintech = "Kim Y, Lee J, Shin J (2020) Dynamic capabilities, innovation strategies, and firm performance in small and medium-sized financial technology (FinTech) companies. Sustainability 12(3):851";
+  const never = async () => { throw new Error("Jev was asked"); };
+  it.each([["other authors", "Wei Zhang"], ["the same authors", "Yong Kim"]])("is not found, nor put to Jev: %s", async (_k, author) => {
+    const bikes = work("W20", "Understanding the usage of dockless bike sharing in Shanghai", 2020, { author, venue: "Sustainability", biblio: { volume: "12", first_page: "851" } });
+    const { client, filters } = fakeClient((f) => (f.startsWith("biblio.") ? [bikes] : []));
+    const m = await matchFreeText(client, fintech, "id", never);
+    expect(filters.some((f) => f.startsWith("biblio.volume:12,biblio.first_page:851"))).toBe(true);
+    expect([m.match, m.work]).toEqual(["none", null]);
+  });
+  it("is not put to Jev when the title is one word either", async () => {
+    const bikes = work("W20", "Understanding the usage of dockless bike sharing in Shanghai", 2020, { author: "Yong Kim", venue: "Sustainability", biblio: { volume: "12", first_page: "851" } });
+    const { client } = fakeClient((f) => (f.startsWith("biblio.") ? [bikes] : []));
+    expect((await matchFreeText(client, "Kim Y, Lee J (2020) Kelp. Sustainability 12(3):851", "id", never)).match).toBe("none");
+  });
+  it("is found by its numbers when the record's title is the printed one, spelled another way", async () => {
+    const own = work("W21", "Dynamic capability, innovation strategy and firm performance in small and medium sized FinTech companies", 2020, { author: "Yong Kim", venue: "Sustainability", biblio: { volume: "12", first_page: "851" } });
+    const { client } = fakeClient((f) => (f.startsWith("biblio.") ? [own] : []));
+    expect((await matchFreeText(client, fintech, "id", async () => ({ picked: true, best: 0, p: 0.95 }))).work.id).toBe(own.id);
+  });
+});

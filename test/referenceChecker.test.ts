@@ -1,7 +1,7 @@
 /** The reference checker (oxjob #3401): one reference (checkReferences.ts) and POST /references/check (referenceCheckApi.ts). */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import worker from "../src/referenceChecker";
-import { sameTitle, splitReference } from "../src/checkReferences";
+import { isAboutTheWork, sameTitle, splitReference } from "../src/checkReferences";
 import { handle, resetSearchHealth, MAX_BODY_BYTES, type ReferenceCheckerEnv } from "../src/referenceCheckApi";
 import { ORG_ID_HEADER, USER_ID_HEADER } from "../src/proxyCaller";
 import { titleHypotheses } from "../src/text";
@@ -34,7 +34,7 @@ const truthfulJev = (state: any): Record<string, number> => {
   return hit ? { [hit.key]: 0.96, none: 0.04 } : { ...Object.fromEntries(state.candidates.map((c: any) => [c.key, 0.02])), none: 0.9 };
 };
 
-interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean }
+interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
 let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
 const jevCalls = () => calls.filter((c) => c.url === JEV_URL);
@@ -51,7 +51,7 @@ function stub(world: World = {}) {
       return probabilities ? json({ answers: { cited_work: { probabilities } } }) : json({}, 503);
     }
     if (url.endsWith("/search-health")) return world.health?.() ?? json({ state: "GREEN" });
-    if (world.really?.(url)) return json(DEEP);
+    if (world.really?.(url)) return json(world.record ?? DEEP);
     const byId = url.match(/\/works\/(?:https:\/\/doi\.org\/10\.1000\/|pmid:|pmcid:|https:\/\/doi\.org\/10\.48550\/arxiv\.1706\.0000)?W?(\d+)\?/i);
     if (byId) world.onLookup?.();
     if (byId) return WORKS[Number(byId[1]) - 1] ? json(WORKS[Number(byId[1]) - 1]) : json({ error: "Not found" }, 404);
@@ -162,7 +162,7 @@ describe("splitReference", () => {
 
   it("stays quick on hostile text", () => {
     const t = Date.now();
-    for (const unit of ["PMCID ", "PMC: ", "/PMC1", "doi.org/", "dx.", "www.", "a.", "arxiv:", "arxiv a-", "a-", "10.1234/(", "10.1234/)", "10.1234/a?", "/full", "10.1234/a%2F", "%2F10.1234%2F", ".org/", "v1", "openalex:", "[a", "ncbi.nlm.nih.gov/", "Α", "학", "に", "中。", " //", "Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 "]) {
+    for (const unit of ["PMCID ", "PMC: ", "/PMC1", "doi.org/", "dx.", "www.", "a.", "arxiv:", "arxiv a-", "a-", "10.1234/(", "10.1234/)", "10.1234/a?", "/full", "10.1234/a%2F", "%2F10.1234%2F", ".org/", "v1", "openalex:", "[a", "ncbi.nlm.nih.gov/", "Α", "학", "に", "中。", " //", "Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 ", "[", "[review ", "review of ", "- ", "erratum "]) {
       const s = unit.repeat(400).slice(0, 999) + "!";
       splitReference(s);
       splitReference(`10.1234/${s.replace(/ /g, "")}`);
@@ -170,6 +170,7 @@ describe("splitReference", () => {
       splitReference(`${s} 10.1234/x`);
       sameTitle(s, `${s}: x`);
       titleHypotheses(s);
+      isAboutTheWork(s, { type: "book-review", display_name: s });
     }
     expect(Date.now() - t).toBeLessThan(2000);
   });
@@ -383,6 +384,48 @@ describe("one reference", () => {
     expect(body.results[0]).toMatchObject({ status: "not_found", work_id: null, match_probability: null });
     expect(body.results[0].note).toMatch(/^Not found in OpenAlex/);
     expect(JSON.stringify(body)).not.toMatch(/fake|fabricat|hallucinat/i);
+  });
+});
+
+describe("a review of the work, or a notice about it", () => {
+  const BOOK = "Kelp A. The Forests of the Sea. Oxford: Oxford University Press; 2001.";
+  const about = (title: string, type: string, source: string | null = "Journal of Marine History") => ({ ...work("W30", title, 2001, "Ada Kelp"), type, primary_location: { source: source && { display_name: source } } });
+  it.each<[string, string, string, boolean]>([
+    ["The Forests of the Sea", "book-review", BOOK, true], ["The Forests of the Sea", "peer-review", BOOK, true], ["The Forests of the Sea", "erratum", BOOK, true],
+    ["The Forests of the Sea", "book", BOOK, false], ["The Forests of the Sea", "article", BOOK, false],
+    ["Review of The Forests of the Sea", "article", BOOK, true],
+    ["The Forests of the Sea", "book-review", "Kelp A. The Forests of the Sea. Monthly Review Press; 2001.", true],
+    // the citation names the journal the review is in, or says that it is one
+    ["The Forests of the Sea", "book-review", "Kelp A. The Forests of the Sea. J Mar Hist 2001;4:12.", false],
+    ["The Forests of the Sea", "book-review", "Kelp A. Book review: The Forests of the Sea. 2001.", false],
+    ["Book review: The Forests of the Sea", "book-review", "Kelp A. (2001) [Review of the book The Forests of the Sea].", false],
+    ["A Review of: “The Forests of the Sea”", "book-review", "Kelp A. (2001) A Review of: “The Forests of the Sea”.", false],
+    ["Review of particle physics", "article", "Kelp A 2001 Review of particle physics. Oxford.", false],
+    ["Review of particle physics", "article", "Kelp A. Review of particle physics. Oxford; 2001.", false],
+    // a notice is in the article's own journal
+    ...["Retraction notice to", "Correction to:", "Erratum:", "Corrigendum to", "Publisher Correction:", "Expression of concern:", "Retraction:"]
+      .map((n): [string, string, string, boolean] => [`${n} Forests of the sea`, "article", "Kelp A. Forests of the sea. J Mar Hist 2001;4:12.", true]),
+    ["Erratum: Forests of the sea", "erratum", "Kelp A. Erratum: Forests of the sea. J Mar Hist 2001;4:12.", false],
+    ["Correction to scaling in kelp", "article", "Kelp A. Correction to scaling in kelp. J Mar Hist 2001;4:12.", false],
+    // the retracted article's own record
+    ["RETRACTED: Forests of the sea", "article", "Kelp A. Forests of the sea. J Mar Hist 2001;4:12.", false],
+    ["RETRACTED ARTICLE: Forests of the sea", "article", "Kelp A. Forests of the sea. J Mar Hist 2001;4:12.", false],
+    ["Retraction of the glacier front", "article", "Kelp A. Retraction of the glacier front. J Mar Hist 2001;4:12.", false],
+  ])("%s (%s) for %s: %s", (title, type, citation, is) => { expect(isAboutTheWork(citation, about(title, type))).toBe(is); });
+  it("counts as a review when the record names no journal", () => {
+    expect(isAboutTheWork(BOOK, about("The Forests of the Sea", "book-review", null))).toBe(true);
+  });
+
+  it("is uncertain however sure Jev is, found by text or by ID", async () => {
+    const review = about("The Forests of the Sea", "book-review");
+    stub({ finds: () => [review] });
+    const { body } = await check([BOOK]);
+    expect(body.results[0]).toMatchObject({ status: "uncertain", matched_on: "text", match_probability: 0.96, work_id: review.id, note: expect.stringMatching(/review of the work described.*may be missing from OpenAlex/) });
+    const byId = { ...review, id: "https://openalex.org/W1" };
+    stub({ really: (url) => url.includes("/works/"), record: byId });
+    expect((await check([`${BOOK} doi:10.1000/1`, "10.1000/1"])).body.results).toMatchObject([
+      { status: "uncertain", matched_on: "identifier", identifiers: [{ status: "uncertain" }], note: expect.stringContaining("review of the work described") },
+      { status: "found", identifiers: [{ status: "not_compared" }] }]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle, tokens, plainWords } from "../src/text";
+import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle, tokens, plainWords, volumePages, unexplainedWords } from "../src/text";
 
 const guessTitle = (citation: string) => titleHypotheses(citation)[0]!;
 
@@ -104,5 +104,44 @@ describe("plainWords", () => {
     ["NOTES ON ANDROID ORES, NORTH", "NOTES ON ANDROID ORES NORTH"], ["Проблема Борсука", "Проблема Борсука"], ["深度学习：推进", "深度学习：推进"], ["*?!", ""],
   ])("%s -> %s", (title, plain) => {
     expect(plainWords(title)).toBe(plain);
+  });
+});
+
+describe("extractYear", () => {
+  it.each([["R. Sorbello, Phys. Rev. Lett. 63, 1815 (1989)", 1989], ["Dwivedi. Int J Inf Manag 2023b;71:102642", 2023], ["Khan Y (2022b) Threats. Electronics 12:88", 2022],
+    ["Phys. Rev. Lett. 2006, 96, 1920", 2006], ["No year here", null]])("%s: %s", (s, year) => { expect(extractYear(s)).toBe(year); });
+});
+
+describe("volumePages", () => {
+  it.each([
+    ["J. Smith, Phys. Rev. D 74, 085006 (2006)", "74 085006"], ["Phys. Rev. D 74: 085006, 2006", "74 085006"], ["Phys.Rev.D74 (2006) 085006", "74 085006"],
+    ["Nature 99, 47 (1987)", "99 47"], ["R. Sorbello, Phys. Rev. Lett. 63, 1815 (1989)", "63 1815"], ["J. Organomet. Chem. 1985, 289, 319-329", "289 319"],
+    ["Lancet. 1998;351(9103):637-41", "351 637"], ["J Test 2010, 12(2), 540-545", "12 540"], ["AMS Vol. 89, Providence, 1994, p. 12", "89 12"],
+    ["IEEE Trans, vol. 46, no. 3, pp. 211-220, 2000", "46 211"], ["Mind, vol. 12, no. 3, 2020, pp. 540-45", "12 540"], ["Mind 12, no. 3 (2020): 540–45", "12 540"],
+    ["Physica A 128 (2020) 104-112", "128 104"], ["Smith 2001, PhRvL, 108, 011102", "108 011102"], ["PLoS Med. 2009;6(7):e1000097", "6 e1000097"],
+    ["ApJ 451 (1995) L15–L18", "451 L15"], ["Smith 2020 Angew. Chem. Int. Ed. 59 16114", "59 16114"], ["Technol Soc 2022;68:Article 101853", "68 101853"],
+    ["Успехи матем. 2001. Т. 56, № 1. С. 107–146.", "56 107"], ["Biomed Res Int. 2013;2013:123456", "2013 123456"],
+  ])("%s: %s", (s, first) => {
+    const [v] = volumePages(s);
+    expect(`${v?.volume} ${v?.page}`).toBe(first);
+  });
+  it("reads two places at most, and none in a year, a page range or an issue", () => {
+    expect(volumePages("A 1, 2; B 3, 4; C 5, 6 (2001)")).toHaveLength(2);
+    for (const s of ["Cancer statistics 2018. 2019", "Book, pp. 211-220, 2020", "Deep learning. 2015", "See https://x.org/12,34 2015", "Kelp 4.0, 2015"]) expect(volumePages(s)).toEqual([]);
+  });
+  it("stays quick on hostile text", () => {
+    const t = Date.now();
+    for (const u of ["1 ", "1,", "1(", "1(a) ", "(1)", "vol ", "vol. 1 ", "p. 1 ", "1, no. 1 ", "1–", "A1", "№", "1(aaaaaaaaaaaaaaaaaaaa)", "no ", "9999 ", "e1:", "AB "]) {
+      const s = u.repeat(1000).slice(0, 1000);
+      for (let i = 0; i < 20; i++) { volumePages(s); unexplainedWords(s, ["Ada Kelp"], "Journal of Kelp"); extractYear(s); }
+    }
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+});
+
+describe("unexplainedWords", () => {
+  it("leaves next to nothing of a reference that prints no title, and the title of one that does", () => {
+    expect(unexplainedWords("C Bjørnskov, WWK Li et al. Proc Natl Acad Sci USA 2013;114:1225", ["Christian Bjørnskov", "Wen Li"], "Proceedings of the National Academy of Sciences")).toEqual([]);
+    expect(unexplainedWords("Bjørnskov C (2013) Kelp forests recover. Soc Indic Res 114:1225", ["Christian Bjørnskov"], "Social Indicators Research")).toEqual(["kelp", "forests", "recover"]);
   });
 });
