@@ -10,17 +10,51 @@ export function titleWords(s: string): string[] {
   return fold(s).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function tokens(s: string | null | undefined): Set<string> {
-  if (!s) return new Set();
-  return new Set(
-    s
-      .toLowerCase()
-      .normalize("NFKD")
+/** A run of letters of any script but Latin, their marks included; the group lets split() keep it. */
+const OTHER_SCRIPT = /((?:(?!\p{Script=Latin})\p{L}\p{M}*)+)/u;
+/** Scripts written without spaces between words, then those with. "ー" and "々" belong to no script of their own. */
+const SCRIPT_RUNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}ー々]+|\p{Script=Greek}[\p{Script=Greek}\p{M}]*|\p{Script=Cyrillic}[\p{Script=Cyrillic}\p{M}]*|\p{L}[\p{L}\p{M}]*/gu;
+const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}ー々]/u;
+
+/** Characters in overlapping pairs ("深度学习" -> 深度, 度学, 学习): the words of a script that doesn't space them. */
+function pairs(run: string): string[] {
+  const chars = [...run];
+  return chars.length < 2 ? chars : chars.slice(1).map((c, i) => chars[i]! + c);
+}
+
+/**
+ * Words of a run in another script, each as compared (accents off) and as written, which is how it must be searched:
+ * the API's index takes "й" and "и" for different letters. Symbols in a Latin title ("ΔΔCT", "αβ T cells") or a stray
+ * Cyrillic look-alike are not words: Greek ones need four letters, Cyrillic three, others two.
+ */
+function otherWords(run: string): Array<[string, string]> {
+  return (run.normalize("NFC").match(SCRIPT_RUNS) ?? []).flatMap((r): Array<[string, string]> => {
+    if (UNSPACED.test(r)) return pairs(r).map((w) => [w, w]);
+    const word = r.normalize("NFKD").replace(/\p{M}/gu, "").normalize("NFC");
+    const least = /^\p{Script=Greek}/u.test(word) ? 4 : /^\p{Script=Cyrillic}/u.test(word) ? 3 : 2;
+    return word.length >= least ? [[word, r]] : [];
+  });
+}
+
+/** The words of a text in order: Latin ones folded to a-z0-9, without stopwords; each as compared and as searched. */
+function wordForms(s: string): Array<[string, string]> {
+  return s.toLowerCase().normalize("NFKD").split(OTHER_SCRIPT).flatMap((part, i): Array<[string, string]> => (i % 2
+    ? otherWords(part)
+    : part
       .replace(/[̀-ͯ]/g, "")
       .replace(/[^a-z0-9]+/g, " ")
       .split(" ")
       .filter((t) => t.length > 1 && !STOP.has(t))
-  );
+      .map((t) => [t, t])));
+}
+
+export function tokens(s: string | null | undefined): Set<string> {
+  return new Set(s ? wordForms(s).map(([word]) => word) : []);
+}
+
+/** How many words a text holds, in any script and not counting single letters: is there more here than an ID? */
+export function countWords(s: string): number {
+  return (s.match(/\p{L}[\p{L}\p{M}'’-]*/gu) ?? []).reduce((n, w) => n + (UNSPACED.test(w) ? pairs(w).length : [...w].length > 1 ? 1 : 0), 0);
 }
 
 /** Share of the candidate title's tokens that appear in the query (0..1). */
@@ -52,6 +86,15 @@ const isNumberish = (t: string) => /^\d+$/.test(t) || /^[a-z]{1,2}\d+$/.test(t) 
 /** Title words of a chunk: tokens() without page numbers and volumes. */
 export const contentTokens = (s: string) => [...tokens(s)].filter((t) => !isNumberish(t));
 
+/** contentTokens as they are written, for a search. */
+export const searchTokens = (s: string) => [...new Set(wordForms(s).filter(([t]) => !isNumberish(t)).map(([, written]) => written))];
+
+/** Whether most of a chunk's title words are in a script other than Latin. */
+export function inOtherScript(s: string): boolean {
+  const words = contentTokens(s);
+  return words.filter((w) => !/^[a-z0-9]/.test(w)).length * 2 > words.length;
+}
+
 /** An order-free key for "same words" comparisons of two titles. */
 export const tokenKey = (s: string) => [...tokens(s)].join(" ");
 
@@ -69,6 +112,9 @@ const ABBREV = new Set(("j am soc med natl acad sci biol chem phys res rev int c
 /** Words that mark a venue, publisher or report rather than a title. */
 const VENUE_WORDS = /\b(journal|proceedings|proc|conference|symposium|workshop|transactions|magazine|bulletin|annals|press|publishers?|publishing|publications|verlag|editora|editorial|arxiv|preprint|biorxiv|medrxiv|ssrn|springer|elsevier|wiley|routledge|kluwer|blackwell|thesis|dissertation|patent|revista|revue|dergisi|zeitschrift|rivista|lecture notes|vol|pp|edn|eds?|unpublished|accessed)\b/i;
 
+/** The same in other scripts: Chinese and Japanese, Korean, Russian and Ukrainian, Greek, Arabic. */
+const VENUE_WORDS_OTHER = /杂志|雜誌|雑誌|学报|學報|学刊|月刊|季刊|論集|論叢|紀要|学会誌|出版|大学|大學|학회지|학술대회|논문집|저널|журнал|вестник|вісник|известия|труды|сборник|издательство|университет|περιοδικό|πρακτικά|εκδόσεις|πανεπιστήμιο|مجلة|حولية|حوليات|جامعة|دار النشر/i;
+
 /** How much a chunk looks like a venue, publisher or place rather than a title (0..1). */
 export function venueness(chunk: string): number {
   const c = chunk.trim();
@@ -83,6 +129,7 @@ export function venueness(chunk: string): number {
   const abbreviated = words.filter((w) => /^[A-Z][a-z]{0,6}\.$/.test(w) || ABBREV.has(w.toLowerCase().replace(/\.$/, ""))).length;
   if (words.length <= 8 && abbreviated / words.length >= 0.5) return 0.9;
   if (VENUE_WORDS.test(c) && contentTokens(c).length <= 10) return 0.8;
+  if (VENUE_WORDS_OTHER.test(c) && [...c].length <= 60) return 0.8;
   // "Advances in Neural Information Processing Systems", "Lecture Notes in Computer Science": a series in Title Case.
   if (/^(advances|lecture notes|progress|topics|studies|methods) in\b/i.test(c) && words.slice(2).every((w) => /^[A-Z\d]/.test(w) || STOP.has(w))) return 0.8;
   return 0;
@@ -134,6 +181,9 @@ export function titleHypotheses(citation: string, max = 3): string[] {
   s = s.replace(/\bhttps?:\/\/\S+/g, " ¶ ").replace(/\bdoi:\s*\S+/gi, " ¶ ").replace(/\barxiv:\s*\d{4}\.\d{4,5}(v\d+)?/gi, " ¶ ");
   s = s.replace(/\b(available (at|from|online)|dispon[ií]vel em|disponible en|retrieved from|accessed|acesso em|consultado el)\b[^.]*\.?/gi, " ¶ ");
   s = s.replace(/\[[^\]]{0,40}\]/g, " ¶ ").replace(/\.(?=[A-Z][a-z])/g, ". ");
+  // Chinese and Japanese end a part with "．", "。" or an unspaced "."; Russian sets the journal off with "//".
+  s = s.replace(/[．。.] ?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『《])/gu, " ¶ ").replace(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[．。.] ?/gu, " ¶ ");
+  s = s.replace(/ \/\/ ?(?=[«"]?\p{Script=Cyrillic})/gu, " ¶ ");
   // Springer-style byline ending in a colon: "Kabsch, W.: A solution...", "Cao, J., Yang, J.: Mechanical...".
   // Only a space separates name parts here: a hyphen is already in the letter class, and listing it twice made a long
   // hyphenated run take exponential time (oxjob #3401).

@@ -8,7 +8,7 @@ import { OpenAlexError, type OpenAlexClient } from "./openalex";
 import { arxivDoi, InvalidIdError, shortId, workPath } from "./ids";
 import { matchFreeText, type FreeTextMatch } from "./references";
 import type { SameWorkAnswer, SameWorkJudge } from "./sameWork";
-import { extractDoi, extractYear } from "./text";
+import { countWords, extractDoi, extractYear, titleWords } from "./text";
 
 export type IdKind = "doi" | "pmid" | "pmcid" | "arxiv" | "openalex";
 
@@ -24,7 +24,7 @@ function bareIdKind(input: string): IdKind | null {
 // ---------------------------------------------------------------------------
 
 /** resolve_references' answer for one reference; `work` is the raw API record. */
-export type ResolvedReference = { input: string; work?: any } & Partial<Omit<FreeTextMatch, "matched_on" | "work">> & { matched_on?: "doi" | "id" | "title" };
+export type ResolvedReference = { input: string; work?: any } & Partial<Omit<FreeTextMatch, "matched_on" | "work" | "search_failed" | "jev">> & { matched_on?: "doi" | "id" | "title" };
 
 export async function resolveReference(client: OpenAlexClient, ref: string, select: string, judge?: SameWorkJudge): Promise<ResolvedReference> {
   const input = ref.trim();
@@ -39,7 +39,131 @@ export async function resolveReference(client: OpenAlexClient, ref: string, sele
       throw e;
     }
   }
-  return { input, ...(await matchFreeText(client, input, select, judge)) };
+  const { search_failed: _failed, jev: _jev, ...match } = await matchFreeText(client, input, select, judge);
+  return { input, ...match };
+}
+
+// ---------------------------------------------------------------------------
+// The IDs a reference prints
+// ---------------------------------------------------------------------------
+
+export interface PrintedId {
+  type: IdKind;
+  /** The ID as the answer shows it: 10.7717/peerj.4375, 29456894, PMC5815332, 1706.03762, W2741809807. */
+  value: string;
+  /** The same ID in a form workPath reads; two spellings of one ID share it. */
+  lookup: string;
+}
+
+/** IDs looked up per reference; any more are only taken out of the text. */
+export const MAX_IDS = 4;
+
+const DOI = /\b10\.\d{4,9}\/[^\s"'<>“”’«»。，；、）】》]+/gi;
+const OLD_ARXIV = String.raw`[a-z][a-z-]*(?:\.[a-z][a-z-]*)?\/\d{7}`;
+/** IDs other than DOIs as references print them, URL forms included; the first group that matched is the ID. Spaces are single by then. */
+const PRINTED: Array<{ type: IdKind; re: RegExp }> = [
+  { type: "arxiv", re: new RegExp(String.raw`\barxiv(?:\.org\/(?:abs|pdf)\/|: ?| )(\d{4}\.\d{4,5}|${OLD_ARXIV})(?:v\d+)?(?:\.pdf)?(?: ?\[[a-z.-]{2,20}\])?`, "gi") },
+  { type: "pmid", re: /\b(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pubmed)\/(\d{1,9})\b\/?|\bPMID:? ?(\d{1,9})\b/gi },
+  // A bare "PMC 2024" is as likely a journal and a year.
+  { type: "pmcid", re: /\/PMC(\d{1,9})\b\/?|\bPMCID:? ?(?:PMC)?:? ?(\d{1,9})\b|\bPMC:? ?(\d{5,9})\b/gi },
+  { type: "openalex", re: /\bopenalex(?:\.org\/(?:works\/)?|: ?)(W\d+)\b/gi },
+];
+
+const ID_LABEL: Record<IdKind, string> = { doi: "DOI", pmid: "PMID", pmcid: "PMCID", arxiv: "arXiv ID", openalex: "OpenAlex ID" };
+
+/** A string that is nothing but an ID may leave out what it is. */
+const BARE: Array<{ type: IdKind; re: RegExp }> = [
+  { type: "openalex", re: /^(W\d+)$/i },
+  { type: "pmid", re: /^(\d{5,9})$/ },
+  { type: "arxiv", re: new RegExp(String.raw`^(\d{4}\.\d{4,5}|${OLD_ARXIV})(?:v\d+)?$`, "i") },
+];
+
+function printedId(type: IdKind, id: string): PrintedId {
+  switch (type) {
+    case "doi": return { type, value: id, lookup: id.toLowerCase() };
+    // arXiv's own DOI, which OpenAlex knows it by; an old ID's subject class ("cond-mat.mes-hall") is not part of it.
+    case "arxiv": return { type, value: id, lookup: `10.48550/arxiv.${id.toLowerCase().replace(/^([a-z-]+)\.[a-z-]+\//, "$1/")}` };
+    case "pmid": return { type, value: id, lookup: `pmid:${id}` };
+    case "pmcid": return { type, value: `PMC${id}`, lookup: `pmcid:${id}` };
+    case "openalex": return { type, value: id.toUpperCase(), lookup: id.toUpperCase() };
+  }
+}
+
+/** A DOI without the punctuation that follows it; a ")" or "]" that closes one inside the DOI stays. */
+function trimDoi(raw: string): string {
+  const open = { ")": raw.split("(").length - raw.split(")").length, "]": raw.split("[").length - raw.split("]").length };
+  let end = raw.length;
+  for (; end > 0; end--) {
+    const c = raw[end - 1]!;
+    if (c === ")" || c === "]") {
+      if (open[c] >= 0) break;
+      open[c]++;
+    } else if (!".,;:".includes(c)) break;
+  }
+  return raw.slice(0, end);
+}
+
+/** Where the URL or the "doi:" that leads up to an ID begins, given the text before the ID; its length when there is none. */
+function leadIn(before: string): { at: number; url: string } {
+  const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("<"), before.lastIndexOf('"')) + 1;
+  const token = before.slice(from);
+  let at = token.search(/https?:\/\/|www\.|(?:doi|arxiv|openalex|europepmc)\.org\/|ncbi\.nlm\.nih\.gov\//i);
+  if (at >= 0) {
+    while (at > 0 && /[a-z.]/i.test(token[at - 1]!)) at--;   // "dx." of "dx.doi.org/"
+    return { at: from + at, url: token.slice(at) };
+  }
+  const label = /\bdoi ?:? ?$/i.exec(before.slice(-6));
+  return { at: before.length - (label?.[0].length ?? 0), url: "" };
+}
+
+/** Words that only introduce an ID ("doi:", "Available from:") or name nothing ("et al., vol."). */
+const NOT_WORDS = /(?<!\p{L})(?:doi|pmid|pmcid|arxiv|openalex|preprint|available|retrieved|accessed|online|at|from|url|https?|www|org|et|al|vol|no|pp)(?!\p{L})/giu;
+
+/**
+ * The IDs a reference prints (DOIs first, each once, at most MAX_IDS) and its text without any ID; text is "" when fewer
+ * than two real words are left. The IDs come out because the matcher would read them as words, years and page numbers
+ * ("10.1016/j.x.2020.105949"). "arXiv" stays in the text: it tells the matcher that the preprint is the version cited.
+ */
+export function splitReference(ref: string): { ids: PrintedId[]; text: string } {
+  let text = ref.replace(/\s+/g, " ").trim();
+  const found: PrintedId[] = [];
+  // Each ID leaves with the URL or label around it.
+  const take = (re: RegExp, type: IdKind) => {
+    let kept = "", at = 0;
+    for (const m of text.matchAll(re)) {
+      if (m.index < at) continue;
+      const before = text.slice(at, m.index + (m[0].startsWith("/") ? 1 : 0));
+      const lead = leadIn(before);
+      const inUrl = !!lead.url || /^[a-z.]+\//i.test(m[0]);
+      let end = m.index + m[0].length;
+      let id: string;
+      if (type === "doi") {
+        // In a URL, "?utm_source=..." and "#abstract" are the link's, as is "&type=printable" when the DOI is itself a parameter.
+        const cut = inUrl ? m[0].search(lead.url.includes("?") ? /[?#&]/ : /[?#]/) : -1;
+        id = trimDoi(cut < 0 ? m[0] : m[0].slice(0, cut));
+        if (cut < 0) end = m.index + id.length;
+      } else {
+        id = m.slice(1).find((g) => g !== undefined)!;
+        if (inUrl) end += /^[^\s<>"]*/.exec(text.slice(end))![0].length;
+      }
+      found.push(printedId(type, id));
+      kept += `${before.slice(0, lead.at)} ${type === "arxiv" || /^10\.48550\/arxiv\./i.test(id) ? "arXiv" : ""} `;
+      at = end;
+    }
+    text = kept + text.slice(at);
+  };
+  take(DOI, "doi");
+  for (const { type, re } of PRINTED) take(re, type);
+  if (!found.length) {
+    for (const { type, re } of BARE) {
+      const m = text.match(re);
+      if (m) return { ids: [printedId(type, m[1]!)], text: "" };
+    }
+  }
+  const seen = new Set<string>();
+  const ids = found.filter((id) => !seen.has(id.lookup) && seen.add(id.lookup)).slice(0, MAX_IDS);
+  text = text.replace(/\s+/g, " ").trim();
+  return { ids, text: ids.length && countWords(text.replace(NOT_WORDS, " ")) < 2 ? "" : text };
 }
 
 // ---------------------------------------------------------------------------
@@ -53,74 +177,42 @@ const CHECK_SELECT = "id,doi,display_name,publication_year,type,authorships,prim
 const FOUND_P = 0.7;
 const UNCERTAIN_P = 0.5;
 /**
- * Jev's probability of "none" from which a printed ID's work is not the one described, whatever the search finds. On 661
- * development references (oxjob #3401) the 240 given another reference's DOI scored 0.84 or more; the right DOIs Jev
- * didn't confirm, mostly on references that print no title, scored 0.60 to 0.77.
+ * How sure Jev must be, on its own, that a printed ID's work is not the one described: "none of these" at this
+ * probability, or another printed ID's work picked at it. On 661 development references (oxjob #3401) right DOIs scored
+ * up to 0.77 on "none"; DOIs swapped on purpose scored 0.84, then 0.91 and up.
  */
-const NONE_P = 0.8;
+const SURE_P = 0.9;
 
-export interface PrintedId { kind: IdKind; value: string }
+export const CREDITS_TEXT_SEARCHED = 10;
+const CREDITS_ID_COMPARED = 1;
 
-const ID_LABEL: Record<IdKind, string> = { doi: "DOI", pmid: "PMID", pmcid: "PMCID", arxiv: "arXiv ID", openalex: "OpenAlex ID" };
+export type CheckStatus = "found" | "uncertain" | "not_found" | "error";
+export type IdentifierStatus = "match" | "mismatch" | "not_found" | "uncertain" | "not_compared";
 
-/** IDs other than DOIs as references print them, URL forms included; group 1 or 2 is the ID. */
-const PRINTED: Array<{ kind: IdKind; re: RegExp; lookup: (id: string) => string }> = [
-  { kind: "arxiv", re: /(?:https?:\/\/)?(?:www\.|export\.)?\barxiv(?:\.org\/(?:abs|pdf)\/|:\s*|\s+)(\d{4}\.\d{4,5}|[a-z][a-z-]*(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?/gi, lookup: (id) => `arxiv:${id}` },
-  { kind: "pmid", re: /(?:https?:\/\/)?(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pubmed)\/(\d{1,9})\b\/?|\bPMID:?\s*(\d{1,9})\b/gi, lookup: (id) => `pmid:${id}` },
-  { kind: "pmcid", re: /(?:https?:\/\/\S*\/)?\b(?:PMCID:?\s*)?PMC:?\s?(\d{3,9})\b\/?/gi, lookup: (id) => `pmcid:${id}` },
-  { kind: "openalex", re: /(?:https?:\/\/openalex\.org\/(?:works\/)?|\bopenalex:\s*)(W\d+)\b/gi, lookup: (id) => id },
-];
-
-/** Words that only introduce an ID ("doi:", "Available from:"); what is left without them is the reference's text. */
-const ID_WORDS = /\b(?:doi|pmid|pmcid|arxiv|openalex|available|at|from|url)\b/gi;
-
-/**
- * The ID a reference prints (a DOI before any other) and its text without any ID; text is "" when there is only an ID.
- * The IDs come out because the matcher would read them as words, years and page numbers ("10.1016/j.x.2020.105949").
- * "arXiv" stays in the text: it tells the matcher that the preprint is the version cited.
- */
-export function splitReference(ref: string): { id: PrintedId | null; text: string } {
-  const input = ref.trim();
-  let id: PrintedId | null = null;
-  let text = input;
-  for (let doi = extractDoi(text); doi; doi = extractDoi(text)) {
-    id ??= { kind: "doi", value: doi };
-    const at = text.indexOf(doi);
-    // The resolver or publisher URL, or the "doi:", that the DOI ends.
-    const before = text.slice(0, at).replace(/(?:https?:\/\/|www\.|doi)\S*$|\bdoi:?\s*$/i, "");
-    text = `${before} ${/^10\.48550\/arxiv\./i.test(doi) ? "arXiv" : ""} ${text.slice(at + doi.length)}`;
-  }
-  const bare = id ? null : bareIdKind(input);
-  if (bare) return { id: { kind: bare, value: input }, text: "" };
-  for (const { kind, re, lookup } of PRINTED) {
-    text = text.replace(re, (_m, a?: string, b?: string) => {
-      id ??= { kind, value: lookup((a ?? b)!) };
-      return kind === "arxiv" ? " arXiv " : " ";
-    });
-  }
-  text = text.replace(/\s+/g, " ").trim();
-  const words = text.replace(/^(\[\d+\]|\d{1,3}[.)])(\s+|$)/, "").replace(ID_WORDS, " ");
-  return { id, text: !id || /[\p{L}\p{N}]/u.test(words) ? text : "" };
+export interface CheckedIdentifier {
+  type: IdKind;
+  value: string;
+  status: IdentifierStatus;
+  /** The work this ID belongs to; null only on not_found. */
+  work_id: string | null;
+  work: WorkCard | null;
 }
-
-export type CheckStatus = "found" | "uncertain" | "id_mismatch" | "not_found" | "error";
 
 export interface CheckedReference {
   raw_reference_string: string;
   status: CheckStatus;
+  matched_on: "identifier" | "text" | null;
   match_probability: number | null;
-  matched_on: IdKind | "text" | null;
   work_id: string | null;
-  work: ReturnType<typeof workCard> | null;
-  is_retracted: boolean;
-  is_pulled: boolean;
-  /** On id_mismatch only: the different work the printed ID belongs to. */
-  id_work?: ReturnType<typeof workCard> & { is_retracted: boolean; is_pulled: boolean };
+  work: WorkCard | null;
+  identifiers: CheckedIdentifier[];
+  text_searched: boolean;
   note?: string;
 }
 
 const MAX_AUTHORS = 10;
 
+type WorkCard = ReturnType<typeof workCard>;
 function workCard(w: any) {
   const authorships: any[] = Array.isArray(w.authorships) ? w.authorships : [];
   return {
@@ -130,80 +222,126 @@ function workCard(w: any) {
     publication_year: (w.publication_year ?? null) as number | null,
     authors: authorships.slice(0, MAX_AUTHORS).map((a) => a?.author?.display_name ?? a?.raw_author_name).filter(Boolean) as string[],
     source: (w.primary_location?.source?.display_name ?? w.primary_location?.raw_source_name ?? null) as string | null,
-  };
-}
-
-const flags = (w: any) => ({ is_retracted: w?.is_retracted === true, is_pulled: w?.is_pulled === true });
-
-function result(ref: string, status: CheckStatus, work: any | null, matchedOn: IdKind | "text", p?: number, note?: string): CheckedReference {
-  return {
-    raw_reference_string: ref,
-    status,
-    match_probability: work && p !== undefined ? Number(p.toFixed(2)) : null,
-    matched_on: work ? matchedOn : null,
-    work_id: work?.id ?? null,
-    work: work ? workCard(work) : null,
-    ...flags(work),
-    ...(note ? { note } : {}),
+    is_retracted: w.is_retracted === true,
+    is_pulled: w.is_pulled === true,
   };
 }
 
 /** The work an ID belongs to; null when OpenAlex has none, or the ID can't be one. */
 async function lookUp(client: OpenAlexClient, id: PrintedId): Promise<any | null> {
   try {
-    return await client.get(workPath(id.value), { select: CHECK_SELECT });
+    return await client.get(workPath(id.lookup), { select: CHECK_SELECT });
   } catch (e) {
-    if ((e instanceof OpenAlexError && e.status === 404) || e instanceof InvalidIdError) return null;
+    if ((e instanceof OpenAlexError && (e.status === 404 || e.status === 400)) || e instanceof InvalidIdError) return null;
     throw e;
   }
 }
 
-/** The matcher's verdict as a status. Only Jev can say `found`: its fallback, a title score, is a "maybe". */
-function textStatus(m: FreeTextMatch): "found" | "uncertain" | "not_found" {
-  if (!m.work) return "not_found";
-  return m.matcher === "jev" && m.match !== "uncertain" ? "found" : "uncertain";
+/** Whether two titles are one, or one is the other's main title ("Deep learning" and "Deep learning: a review"). */
+export function sameTitle(a: string | null | undefined, b: string | null | undefined): boolean {
+  const key = (s: string) => titleWords(s.replace(/<\/?[a-z]{1,6}>/gi, "")).join("");
+  const main = (s: string) => {
+    const at = s.search(/[:?：？]|\s[–—-]\s|\.\s/);
+    return at < 0 ? "" : key(s.slice(0, at));
+  };
+  const [ka, kb] = [key(a ?? ""), key(b ?? "")];
+  return !!ka && !!kb && (ka === kb || ka === main(b!) || kb === main(a!));
 }
 
+const round = (p: number) => Number(p.toFixed(2));
+
 const NOT_FOUND = "Not found in OpenAlex. OpenAlex doesn't hold every work, so a real reference can be missing from it.";
-const TOO_LITTLE = "The reference has too little text to confirm that its printed ID is right: compare them yourself.";
+const CANT_TELL = "There is too little to go on to say whether this is the work described: compare them yourself.";
 const NO_JEV = "The check that compares a reference with a work didn't answer, so this match is unconfirmed: compare them yourself or try again.";
+export const COULD_NOT_CHECK = "This reference couldn't be checked and wasn't charged. Send it again.";
+
+/** An answer for a reference that couldn't be checked. What its IDs are is part of what we don't know, so none is listed. */
+export function checkError(ref: string, note = COULD_NOT_CHECK): CheckedReference {
+  return { raw_reference_string: ref, status: "error", matched_on: null, match_probability: null, work_id: null, work: null, identifiers: [], text_searched: false, note };
+}
 
 /**
- * Checks one reference. `searched` says whether its text was searched, which is what the caller pays for. Throws when
- * OpenAlex fails; the caller reports that reference as an error.
+ * Checks one reference, and says what it costs the caller: CREDITS_TEXT_SEARCHED when its text was searched,
+ * CREDITS_ID_COMPARED when Jev compared a printed ID's work with it and no search was needed, otherwise nothing. Throws
+ * when a lookup or every search fails; the caller reports that reference as an error.
  */
-export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge): Promise<{ result: CheckedReference; searched: boolean }> {
-  const { id, text } = splitReference(ref);
-  let idWork: any | null = null;
+export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge): Promise<{ result: CheckedReference; credits: number }> {
+  const { ids, text } = splitReference(ref);
+  const printed: Array<{ id: PrintedId; work: any | null }> = [];
+  for (const id of ids) printed.push({ id, work: await lookUp(client, id) });
+  const works = [...new Map(printed.filter((x) => x.work).map((x) => [x.work.id, x.work])).values()];
+
+  const answer = (status: Exclude<CheckStatus, "error">, a: {
+    work?: any; on?: "identifier" | "text"; p?: number; idStatus: (work: any) => IdentifierStatus; searched?: boolean; credits?: number; note?: string;
+  }) => {
+    const work = a.work ?? null;
+    const identifiers = printed.map(({ id, work: w }): CheckedIdentifier => ({
+      type: id.type, value: id.value, status: w ? a.idStatus(w) : "not_found", work_id: w?.id ?? null, work: w ? workCard(w) : null,
+    }));
+    const notes = [
+      ...identifiers.filter((i) => i.status === "not_found").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} isn't in OpenAlex.`),
+      ...identifiers.filter((i) => i.status === "mismatch").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} belongs to a different work.`),
+      a.note ?? "",
+    ];
+    const note = notes.filter(Boolean).join(" ");
+    const result: CheckedReference = {
+      raw_reference_string: ref, status, matched_on: work ? a.on! : null, match_probability: work ? a.p ?? null : null,
+      work_id: work?.id ?? null, work: work ? workCard(work) : null, identifiers, text_searched: !!a.searched, ...(note ? { note } : {}),
+    };
+    return { result, credits: a.credits ?? 0 };
+  };
+
+  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
+    const several = works.length > 1 ? "The printed IDs belong to different works; this is the first." : "";
+    return works.length
+      ? answer("found", { work: works[0], on: "identifier", idStatus: () => "not_compared", note: several })
+      : answer("not_found", { idStatus: () => "not_compared", note: NOT_FOUND });
+  }
+
+  // Probabilities are rounded where they come in, so the number a caller sees is the one every threshold was held to.
+  const ask: SameWorkJudge = async (...args) => {
+    const a = await judge(...args);
+    return a && { ...a, p: round(a.p), ...(a.none === undefined ? {} : { none: round(a.none) }) };
+  };
+
+  let none = 0;
   let same: SameWorkAnswer | null = null;
-  let idMissing = "";
-  if (id) {
-    idWork = await lookUp(client, id);
-    if (!idWork) {
-      idMissing = `The printed ${ID_LABEL[id.kind]} isn't in OpenAlex.`;
-      if (!text) return { result: result(ref, "not_found", null, id.kind, undefined, `${idMissing} ${NOT_FOUND}`), searched: false };
-    } else {
-      if (!text) return { result: result(ref, "found", idWork, id.kind), searched: false };
-      same = await judge(text, extractYear(text), [idWork]);
-      if (!same) return { result: result(ref, "uncertain", idWork, id.kind, undefined, NO_JEV), searched: false };
-      if (same.picked && same.p >= UNCERTAIN_P) {
-        return { result: result(ref, same.p >= FOUND_P ? "found" : "uncertain", idWork, id.kind, same.p), searched: false };
-      }
+  if (works.length) {
+    same = await ask(text, extractYear(text), works);
+    if (!same) return answer("uncertain", { work: works[0], on: "identifier", idStatus: () => "not_compared", note: NO_JEV });
+    if (same.picked && same.p >= UNCERTAIN_P) {
+      const { p } = same;
+      const work = works[same.best]!;
+      return answer(p >= FOUND_P ? "found" : "uncertain", {
+        work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: p >= FOUND_P ? "" : CANT_TELL,
+        idStatus: (w) => (w.id === work.id ? "match" : p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
+      });
     }
+    none = same.none ?? 0;
   }
-  const m = await matchFreeText(client, text, CHECK_SELECT, judge);
-  const status = textStatus(m);
-  if (idWork && m.work?.id !== idWork.id) {
-    // Jev not picking the ID's work can also mean it can't tell, so a mismatch needs a confirmed other work or a clear "none".
-    if (status !== "found" && (same?.none ?? 0) < NONE_P) {
-      return { result: result(ref, "uncertain", idWork, id!.kind, same?.p, TOO_LITTLE), searched: true };
-    }
-    const note = `The printed ${ID_LABEL[id!.kind]} belongs to a different work (id_work). `
-      + (status === "found" ? "work is the one the text describes."
-        : m.work ? "work may be the one the text describes; compare them yourself."
-        : "The work the text describes was not found in OpenAlex.");
-    return { result: { ...result(ref, "id_mismatch", m.work, "text", m.match_p, note), id_work: { ...workCard(idWork), ...flags(idWork) } }, searched: true };
+
+  const m = await matchFreeText(client, text, CHECK_SELECT, ask);
+  // A miss counts as one only when every search ran and Jev answered.
+  if (!m.work && m.jev !== "unknown" && (m.search_failed || m.jev === "unavailable")) return { result: checkError(ref), credits: 0 };
+
+  // Only Jev can say "found": the matcher's fallback, a title score, is a "maybe".
+  const byJev = m.matcher === "jev";
+  const found = !!m.work && byJev && m.match_p! >= FOUND_P;
+  const idStatus = (w: any): IdentifierStatus => {
+    if (w.id === m.work?.id) return "match";
+    if (m.work && sameTitle(w.display_name, m.work.display_name)) return "uncertain";   // two records of one work
+    return none >= SURE_P || (none >= UNCERTAIN_P && found) ? "mismatch" : "uncertain";
+  };
+  const searched = { searched: true, credits: CREDITS_TEXT_SEARCHED, idStatus };
+  if (m.work) {
+    return answer(found ? "found" : "uncertain", {
+      ...searched, work: m.work, on: "text", p: byJev ? m.match_p : undefined, credits: byJev ? CREDITS_TEXT_SEARCHED : 0,
+      note: found ? "" : byJev ? CANT_TELL : NO_JEV,
+    });
   }
-  const note = [idMissing, status === "not_found" ? NOT_FOUND : m.matcher === "heuristic" ? NO_JEV : ""].filter(Boolean).join(" ");
-  return { result: result(ref, status, m.work, "text", m.match_p, note), searched: true };
+  // Nothing found, but a printed ID's work was not ruled out: it is the best candidate there is.
+  const candidate = same && [works[same.best], ...works].find((w) => idStatus(w) === "uncertain");
+  if (candidate) return answer("uncertain", { ...searched, work: candidate, on: "identifier", p: candidate === works[same!.best] ? same!.p : undefined, note: CANT_TELL });
+  if (m.jev === "unknown") return answer("uncertain", { ...searched, note: "OpenAlex has works like this one, but there is too little to go on to say whether one of them is it." });
+  return answer("not_found", { ...searched, note: NOT_FOUND });
 }

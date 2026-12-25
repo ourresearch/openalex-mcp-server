@@ -1,7 +1,7 @@
 /** The reference checker (oxjob #3401): one reference (checkReferences.ts) and POST /references/check (referenceCheckApi.ts). */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import worker from "../src/referenceChecker";
-import { splitReference } from "../src/checkReferences";
+import { sameTitle, splitReference } from "../src/checkReferences";
 import { handle, resetSearchHealth, MAX_BODY_BYTES, type ReferenceCheckerEnv } from "../src/referenceCheckApi";
 import { ORG_ID_HEADER, USER_ID_HEADER } from "../src/proxyCaller";
 import { titleHypotheses } from "../src/text";
@@ -18,8 +18,10 @@ const DEEP = work("W1", "Deep learning", 2015, "Yann LeCun");
 const BLAST = work("W2", "Basic local alignment search tool", 1990, "Stephen Altschul");
 const RETRACTED = work("W3", "Hydroxychloroquine and azithromycin treatment", 2020, "Philippe Gautret", { is_retracted: true, is_pulled: true });
 const PULLED = work("W4", "Kelp forests of the withdrawn coast", 2019, "Ada Kelp", { is_pulled: true });
-const WORKS = [DEEP, BLAST, RETRACTED, PULLED];
+const DEEP_TOO = work("W5", "Deep learning: a second record", 1999, "Yann LeCun");
+const WORKS = [DEEP, BLAST, RETRACTED, PULLED, DEEP_TOO];
 
+const DEEP_CARD = { id: DEEP.id, doi: DEEP.doi, title: "Deep learning", publication_year: 2015, authors: ["Yann LeCun"], source: "Nature", is_retracted: false, is_pulled: false };
 const DEEP_TEXT = "LeCun Y, Bengio Y, Hinton G. Deep learning. Nature. 2015;521(7553):436-444.";
 const BLAST_TEXT = "Altschul SF, Gish W. Basic local alignment search tool. J Mol Biol. 1990;215(3):403-10.";
 const ABSENT_TEXT = "Smith J. Songbird migration in urban heat islands. Ecology. 2019;570:123-130.";
@@ -32,7 +34,7 @@ const truthfulJev = (state: any): Record<string, number> => {
   return hit ? { [hit.key]: 0.96, none: 0.04 } : { ...Object.fromEntries(state.candidates.map((c: any) => [c.key, 0.02])), none: 0.9 };
 };
 
-interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean }
+interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void }
 let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
 const jevCalls = () => calls.filter((c) => c.url === JEV_URL);
@@ -50,10 +52,12 @@ function stub(world: World = {}) {
     }
     if (url.endsWith("/search-health")) return world.health?.() ?? json({ state: "GREEN" });
     const byId = url.match(/\/works\/(?:https:\/\/doi\.org\/10\.1000\/|pmid:|pmcid:|https:\/\/doi\.org\/10\.48550\/arxiv\.1706\.0000)?W?(\d+)\?/i);
+    if (byId) world.onLookup?.();
     if (byId) return WORKS[Number(byId[1]) - 1] ? json(WORKS[Number(byId[1]) - 1]) : json({ error: "Not found" }, 404);
     if (url.includes("/works/")) return json({ error: "Not found" }, 404);
     const title = url.match(/title\.search:([^&]*)/)?.[1]?.toLowerCase() ?? "";
-    if (world.searchFails?.(title)) return json({ error: "Invalid API key service-secret" }, 403);
+    if (world.searchFails?.(title)) return world.failure?.() ?? json({ error: "Invalid API key service-secret" }, 403);
+    if (world.finds) return json({ meta: {}, results: world.finds(title) });
     return json({ meta: {}, results: WORKS.filter((w) => title.startsWith(w.display_name.toLowerCase())) });
   }));
 }
@@ -68,49 +72,105 @@ async function check(references: string[], headers: Record<string, string> = {})
   return { res, body: (await res.json()) as any, cost: res.headers.get("X-Credits-Cost") };
 }
 
+const idsOf = (ref: string) => splitReference(ref).ids.map((x) => `${x.type}:${x.value}`);
+
 describe("splitReference", () => {
   it.each([
-    ["10.7717/peerj.4375", "doi", "10.7717/peerj.4375"],
-    ["https://doi.org/10.7717/peerj.4375.", "doi", "10.7717/peerj.4375"],
-    ["[3] doi: 10.7717/peerj.4375", "doi", "10.7717/peerj.4375"],
-    ["https://www.tandfonline.com/doi/full/10.1080/123.456", "doi", "10.1080/123.456"],
-    ["10.7717/peerj.4375 PMID: 29456894 PMCID: PMC5815332", "doi", "10.7717/peerj.4375"],
-    ["W2741809807", "openalex", "W2741809807"],
-    ["https://openalex.org/works/W2741809807", "openalex", "W2741809807"],
-    ["29456894", "pmid", "29456894"],
-    ["PMID: 123", "pmid", "pmid:123"],
-    ["https://pubmed.ncbi.nlm.nih.gov/29456894/", "pmid", "pmid:29456894"],
-    ["https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5815332/", "pmcid", "pmcid:5815332"],
-    ["arXiv:1706.03762v5", "arxiv", "arXiv:1706.03762v5"],
-    ["https://arxiv.org/abs/hep-th/9901001", "arxiv", "https://arxiv.org/abs/hep-th/9901001"],
-  ])("%s is only an ID", (ref, kind, value) => {
-    expect(splitReference(ref)).toEqual({ id: { kind, value }, text: "" });
+    ["10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["https://doi.org/10.7717/peerj.4375.", "doi:10.7717/peerj.4375"],
+    ["dx.doi.org/10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["doi.org/10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["https://doi.org/10.7717/peerj.4375?utm_source=newsletter&x=1", "doi:10.7717/peerj.4375"],
+    ["https://doi.org/10.7717/peerj.4375#abstract", "doi:10.7717/peerj.4375"],
+    ["https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0012345&type=printable", "doi:10.1371/journal.pone.0012345"],
+    ["[3] doi: 10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["https://doi.org/10.1016/S0140-6736(20)30183-5", "doi:10.1016/S0140-6736(20)30183-5"],
+    ["(doi:10.1016/S0140-6736(20)30183-5).", "doi:10.1016/S0140-6736(20)30183-5"],
+    ["10.1016/0022-2836(90)", "doi:10.1016/0022-2836(90)"],
+    ["(10.7717/peerj.4375)", "doi:10.7717/peerj.4375"],
+    ["https://www.tandfonline.com/doi/full/10.1080/123.456", "doi:10.1080/123.456"],
+    ["W2741809807", "openalex:W2741809807"],
+    ["https://openalex.org/works/W2741809807", "openalex:W2741809807"],
+    ["29456894", "pmid:29456894"],
+    ["PMID: 123", "pmid:123"],
+    ["https://pubmed.ncbi.nlm.nih.gov/29456894/?dopt=Abstract", "pmid:29456894"],
+    ["https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5815332/", "pmcid:PMC5815332"],
+    ["https://www.ncbi.nlm.nih.gov/pmc/articles/PMC123/", "pmcid:PMC123"],
+    ["PMCID: PMC123", "pmcid:PMC123"],
+    ["PMC5815332", "pmcid:PMC5815332"],
+    ["arXiv:1706.03762v5", "arxiv:1706.03762"],
+    ["1706.03762", "arxiv:1706.03762"],
+    ["arXiv preprint arXiv:2301.12345", "arxiv:2301.12345"],
+    ["arXiv:2301.12345v2 [cs.CL]", "arxiv:2301.12345"],
+    ["https://arxiv.org/abs/hep-th/9901001", "arxiv:hep-th/9901001"],
+    ["https://arxiv.org/pdf/2301.12345v2.pdf", "arxiv:2301.12345"],
+    ["cond-mat.mes-hall/0501001", "arxiv:cond-mat.mes-hall/0501001"],
+    ["arXiv:physics.soc-ph/0502005", "arxiv:physics.soc-ph/0502005"],
+    ["Smith 2020 doi:10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["Smith et al., 2020. https://doi.org/10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+    ["王伟 2020 doi:10.7717/peerj.4375", "doi:10.7717/peerj.4375"],
+  ])("%s is only an ID", (ref, id) => {
+    expect(idsOf(ref)).toEqual([id]);
+    expect(splitReference(ref).text).toBe("");
+  });
+
+  it("looks an old arXiv ID up without its subject class", () => {
+    expect(splitReference("arXiv:cond-mat.mes-hall/0501001").ids[0]!.lookup).toBe("10.48550/arxiv.cond-mat/0501001");
+  });
+
+  it("lists every ID once, DOIs first, four at most", () => {
+    expect(idsOf("PMID: 29456894 PMCID: PMC5815332 10.7717/peerj.4375")).toEqual(["doi:10.7717/peerj.4375", "pmid:29456894", "pmcid:PMC5815332"]);
+    expect(idsOf("doi:10.7717/PeerJ.4375 https://doi.org/10.7717/peerj.4375")).toEqual(["doi:10.7717/PeerJ.4375"]);
+    expect(idsOf("arXiv:1706.03762 https://doi.org/10.48550/arXiv.1706.03762")).toEqual(["doi:10.48550/arXiv.1706.03762"]);
+    expect(splitReference(`${DEEP_TEXT} ${[1, 2, 3, 4, 5, 6].map((n) => `doi:10.1000/${n}`).join(" ")}`)).toMatchObject({ ids: { length: 4 }, text: DEEP_TEXT });
   });
 
   it("takes the IDs out of the text around them", () => {
-    expect(splitReference(`${BLAST_TEXT} https://doi.org/10.1016/j.x.2020.105949. PMID: 2231712`)).toEqual({ id: { kind: "doi", value: "10.1016/j.x.2020.105949" }, text: `${BLAST_TEXT} .` });
-    expect(splitReference("Vaswani A. Attention is all you need. arXiv:1706.03762, 2017.")).toEqual({ id: { kind: "arxiv", value: "arxiv:1706.03762" }, text: "Vaswani A. Attention is all you need. arXiv , 2017." });
-    expect(splitReference(DEEP_TEXT)).toEqual({ id: null, text: DEEP_TEXT });
+    expect(splitReference(`${BLAST_TEXT} https://doi.org/10.1016/j.x.2020.105949. PMID: 2231712`).text).toBe(`${BLAST_TEXT} .`);
+    expect(splitReference(`${BLAST_TEXT} dx.doi.org/10.1016/j.x.2020.105949?casa_token=a1:b2`).text).toBe(BLAST_TEXT);
+    expect(splitReference("Vaswani A. Attention is all you need. arXiv:1706.03762, 2017.").text).toBe("Vaswani A. Attention is all you need. arXiv , 2017.");
+    expect(splitReference(DEEP_TEXT)).toEqual({ ids: [], text: DEEP_TEXT });
+  });
+
+  it("takes neither a journal and its year nor a word for an ID", () => {
+    expect(splitReference("Smith J. Kelp and coral. PMC 2024;3:1.")).toEqual({ ids: [], text: "Smith J. Kelp and coral. PMC 2024;3:1." });
+    expect(splitReference("深度学习综述 doi:10.1000/1").text).toBe("深度学习综述");
   });
 
   it("stays quick on hostile text", () => {
     const t = Date.now();
-    for (const unit of ["Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 "]) {
+    for (const unit of ["PMCID ", "PMC: ", "/PMC1", "doi.org/", "dx.", "www.", "a.", "arxiv:", "arxiv a-", "a-", "10.1234/(", "10.1234/)", "10.1234/a?", "openalex:", "[a", "ncbi.nlm.nih.gov/", "Α", "학", "に", "中。", " //", "Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 "]) {
       const s = unit.repeat(400).slice(0, 999) + "!";
       splitReference(s);
+      splitReference(`10.1234/${s.replace(/ /g, "")}`);
+      splitReference(`arxiv:${s}`);
+      splitReference(`${s} 10.1234/x`);
+      sameTitle(s, `${s}: x`);
       titleHypotheses(s);
     }
     expect(Date.now() - t).toBeLessThan(2000);
   });
 });
 
+describe("sameTitle", () => {
+  it.each([
+    ["Deep learning", "Deep Learning.", true], ["Deep learning", "Deep learning: a review", true], ["Meta-analysis of kelp", "Metaanalysis of kelp", true],
+    ["Проблема Борсука", "ПРОБЛЕМА БОРСУКА", true], ["深度学习", "深度学习：推进人工智能的梦想", true], ["<i>E. coli</i> growth", "E. coli growth", true],
+    ["Deep learning", "Deep learning for kelp", false], ["Cancer statistics: 2018", "Cancer statistics: 2020", false], ["Проблема Борсука", "Метод Борсука", false], ["", "", false], [null, "x", false],
+  ])("%s / %s: %s", (a, b, same) => {
+    expect(sameTitle(a, b)).toBe(same);
+    expect(sameTitle(b, a)).toBe(same);
+  });
+});
+
+const ids = (r: any) => r.identifiers.map((i: any) => [i.value, i.status, i.work_id]);
+
 describe("one reference", () => {
   it("answers an ID alone with its work, unsearched and free", async () => {
     const { body, cost } = await check(["10.1000/1"]);
     expect(body.results[0]).toEqual({
-      raw_reference_string: "10.1000/1", status: "found", match_probability: null, matched_on: "doi", work_id: DEEP.id,
-      work: { id: DEEP.id, doi: DEEP.doi, title: "Deep learning", publication_year: 2015, authors: ["Yann LeCun"], source: "Nature" },
-      is_retracted: false, is_pulled: false,
+      raw_reference_string: "10.1000/1", status: "found", matched_on: "identifier", match_probability: null, work_id: DEEP.id, work: DEEP_CARD,
+      identifiers: [{ type: "doi", value: "10.1000/1", status: "not_compared", work_id: DEEP.id, work: DEEP_CARD }], text_searched: false,
     });
     expect(cost).toBe("0");
     expect(jevCalls()).toHaveLength(0);
@@ -119,92 +179,160 @@ describe("one reference", () => {
 
   it("finds text by search and Jev, for 10 credits", async () => {
     const { body, cost } = await check([DEEP_TEXT]);
-    expect(body.results[0]).toMatchObject({ status: "found", match_probability: 0.96, matched_on: "text", work_id: DEEP.id });
+    expect(body.results[0]).toMatchObject({ status: "found", match_probability: 0.96, matched_on: "text", work_id: DEEP.id, identifiers: [], text_searched: true });
     expect(cost).toBe("10");
   });
 
   it("confirms an ID its text agrees with, with one Jev call and no search", async () => {
     const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/1`]);
-    expect(body.results[0]).toMatchObject({ status: "found", match_probability: 0.96, matched_on: "doi", work_id: DEEP.id });
+    expect(body.results[0]).toMatchObject({ status: "found", match_probability: 0.96, matched_on: "identifier", work_id: DEEP.id, text_searched: false });
+    expect(ids(body.results[0])).toEqual([["10.1000/1", "match", DEEP.id]]);
     expect(jevCalls()).toHaveLength(1);
     expect(jevCalls()[0]!.body.state.candidates).toHaveLength(1);
     expect(searches()).toHaveLength(0);
-    expect(cost).toBe("0");
+    expect(cost).toBe("1");
+    expect(body.meta).toMatchObject({ text_searches: 0, cost_usd: 0.0001 });
   });
 
   it("returns both works when the ID belongs to another one", async () => {
     const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/2`]);
-    expect(body.results[0]).toMatchObject({ status: "id_mismatch", matched_on: "text", match_probability: 0.96, work_id: DEEP.id, work: { id: DEEP.id }, id_work: { id: BLAST.id, is_retracted: false } });
+    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "text", match_probability: 0.96, work_id: DEEP.id, work: { id: DEEP.id }, text_searched: true });
+    expect(body.results[0].identifiers).toEqual([{ type: "doi", value: "10.1000/2", status: "mismatch", work_id: BLAST.id, work: expect.objectContaining({ id: BLAST.id, is_retracted: false }) }]);
+    expect(body.meta.identifier_mismatches).toBe(1);
     expect(cost).toBe("10");
   });
 
   it("reports a mismatch whose text is not in OpenAlex, and the ID's work's own flags", async () => {
     const { body } = await check([`${ABSENT_TEXT} doi:10.1000/3`]);
-    expect(body.results[0]).toMatchObject({ status: "id_mismatch", work_id: null, work: null, matched_on: null, match_probability: null, is_retracted: false, id_work: { id: RETRACTED.id, is_retracted: true, is_pulled: true } });
-    expect(body.results[0].note).toContain("not found in OpenAlex");
+    expect(body.results[0]).toMatchObject({ status: "not_found", work_id: null, work: null, matched_on: null, match_probability: null });
+    expect(body.results[0].identifiers[0]).toMatchObject({ status: "mismatch", work_id: RETRACTED.id, work: { is_retracted: true, is_pulled: true } });
+    expect(body.results[0].note).toContain("Not found in OpenAlex");
+    expect(body.results[0].is_retracted).toBeUndefined();
+  });
+
+  it("asks Jev once about all the works the printed IDs belong to", async () => {
+    const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/2 PMID: 1 doi:10.1000/1 openalex:W99`]);
+    expect(jevCalls()).toHaveLength(1);
+    expect(jevCalls()[0]!.body.state.candidates.map((c: any) => c.title)).toEqual([BLAST.display_name, DEEP.display_name]);
+    expect(searches()).toHaveLength(0);
+    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "identifier", work_id: DEEP.id });
+    expect(ids(body.results[0])).toEqual([["10.1000/2", "mismatch", BLAST.id], ["10.1000/1", "match", DEEP.id], ["1", "match", DEEP.id], ["W99", "not_found", null]]);
+    expect(cost).toBe("1");
+  });
+
+  it("calls another printed ID a mismatch only when the picked one is sure and the titles differ", async () => {
+    stub({ jev: () => ({ c1: 0.89, none: 0.1 }) });
+    expect(ids((await check([`${DEEP_TEXT} doi:10.1000/1 doi:10.1000/2`])).body.results[0]).map((x: any) => x[1])).toEqual(["match", "uncertain"]);
+    stub({ jev: () => ({ c1: 0.99, none: 0.01 }) });
+    expect(ids((await check([`${DEEP_TEXT} doi:10.1000/1 doi:10.1000/2 doi:10.1000/5`])).body.results[0]).map((x: any) => x[1])).toEqual(["match", "mismatch", "uncertain"]);
   });
 
   it("says uncertain, not mismatch, when Jev can't tell and the search confirms no other work", async () => {
     for (const probs of <Record<string, number>[]>[{ c1: 0.3, none: 0.7 }, { c1: 0.1, none: 0.2, unknown: 0.7 }, { c1: 0.3, unknown: 0.7 }]) {
       stub({ jev: () => probs });
-      const { body, cost } = await check(["LeCun. Nature 2015;521:436. doi:10.1000/1"]);
-      expect(body.results[0]).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "doi", match_probability: probs.c1 });
-      expect(body.results[0].note).toContain("too little text");
-      expect(body.results[0].id_work).toBeUndefined();
+      const { body, cost } = await check(["LeCun, Bengio. Nature 2015;521:436. doi:10.1000/1"]);
+      expect(body.results[0]).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier", match_probability: probs.c1, identifiers: [{ status: "uncertain" }] });
+      expect(body.results[0].note).toContain("too little");
       expect(cost).toBe("10");
     }
   });
 
-  it("needs a clear none, or another work found, for a mismatch", async () => {
-    stub({ jev: () => ({ c1: 0.2, none: 0.8 }) });
-    expect((await check([`${ABSENT_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "id_mismatch", work: null, id_work: { id: DEEP.id } });
+  it("needs a none of 0.90, or another work found and a none of 0.50, for a mismatch", async () => {
+    const one = async (jev: World["jev"], ref: string) => { stub({ jev }); const r = (await check([ref])).body.results[0]; return [r.status, r.work_id, r.identifiers[0].status]; };
+    // held to the rounded number: 0.895 is 0.90 (as 0.8951), 0.894 is not
+    expect(await one(() => ({ c1: 0.1, none: 0.8951 }), `${ABSENT_TEXT} doi:10.1000/1`)).toEqual(["not_found", null, "mismatch"]);
+    expect(await one(() => ({ c1: 0.1, none: 0.894 }), `${ABSENT_TEXT} doi:10.1000/1`)).toEqual(["uncertain", DEEP.id, "uncertain"]);
+    const onId = (first: Record<string, number>, then: Record<string, number>): World["jev"] => (st) => (st.candidates[0].title === BLAST.display_name ? first : then);
     // a book cited with the DOI of its review: Jev is unsure of the review, and the search finds the book
-    stub({ jev: (s) => (s.candidates[0].title === BLAST.display_name ? { c1: 0.27, none: 0.73 } : { c1: 0.99, none: 0.01 }) });
-    expect((await check([`${DEEP_TEXT} doi:10.1000/2`])).body.results[0]).toMatchObject({ status: "id_mismatch", work_id: DEEP.id, id_work: { id: BLAST.id } });
+    expect(await one(onId({ c1: 0.27, none: 0.73 }, { c1: 0.99, none: 0.01 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["found", DEEP.id, "mismatch"]);
+    expect(await one(onId({ c1: 0.4, none: 0.45 }, { c1: 0.99, none: 0.01 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["found", DEEP.id, "uncertain"]);
     // another work that is only a maybe is no evidence against the ID
-    stub({ jev: (s) => (s.candidates[0].title === BLAST.display_name ? { c1: 0.27, none: 0.73 } : { c1: 0.6, none: 0.4 }) });
-    expect((await check([`${DEEP_TEXT} doi:10.1000/2`])).body.results[0]).toMatchObject({ status: "uncertain", work_id: BLAST.id });
+    expect(await one(onId({ c1: 0.27, none: 0.73 }, { c1: 0.6, none: 0.4 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["uncertain", DEEP.id, "uncertain"]);
+  });
+
+  it("never calls two records of one work a mismatch", async () => {
+    // W5 is another "Deep learning" with a subtitle; Jev is sure the reference is not that record
+    stub({ jev: (st) => (st.candidates[0].year === 1999 ? { c1: 0.02, none: 0.98 } : { c1: 0.97, none: 0.03 }) });
+    const { body } = await check([`${DEEP_TEXT} doi:10.1000/5`]);
+    expect(body.results[0]).toMatchObject({ status: "found", work_id: DEEP.id, identifiers: [{ status: "uncertain", work_id: DEEP_TOO.id }] });
+    expect(body.meta.identifier_mismatches).toBe(0);
   });
 
   it("is no mismatch when the search leads back to the ID's own work", async () => {
     let n = 0;
     stub({ jev: (s) => (n++ ? truthfulJev(s) : { c1: 0.1, unknown: 0.9 }) });
     const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/1`]);
-    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "text", work_id: DEEP.id });
-    expect(body.results[0].id_work).toBeUndefined();
+    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "text", work_id: DEEP.id, identifiers: [{ status: "match" }] });
     expect(cost).toBe("10");
   });
 
   it("falls through to the text when the ID isn't in OpenAlex, and says so", async () => {
     const { body, cost } = await check([`${DEEP_TEXT} doi:10.9999/nope`, `${ABSENT_TEXT} doi:10.9999/nope`, "10.9999/nope", "10.1234/../x"]);
-    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "text", work_id: DEEP.id, note: "The printed DOI isn't in OpenAlex." });
+    expect(body.results[0]).toMatchObject({ status: "found", matched_on: "text", work_id: DEEP.id, note: "The printed DOI 10.9999/nope isn't in OpenAlex.", identifiers: [{ type: "doi", value: "10.9999/nope", status: "not_found", work_id: null, work: null }] });
     for (const r of body.results.slice(1)) {
       expect(r).toMatchObject({ status: "not_found", work: null });
-      expect(r.note).toMatch(/^The printed DOI isn't in OpenAlex\. Not found in OpenAlex\./);
+      expect(r.note).toMatch(/^The printed DOI \S+ isn't in OpenAlex\. Not found in OpenAlex\./);
     }
     expect(cost).toBe("20");
     expect(calls.every((c) => new URL(c.url).pathname !== "/x")).toBe(true);
   });
 
-  it("never says found when Jev can't answer: not on an ID with text, nor on text alone", async () => {
+  it("never says found when Jev can't answer, and charges nothing", async () => {
     stub({ jev: () => null });
-    const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/1`, `${DEEP_TEXT} doi:10.1000/2`, DEEP_TEXT, "10.1000/1"]);
-    expect(body.results.map((r: any) => [r.status, r.work_id])).toEqual([["uncertain", DEEP.id], ["uncertain", BLAST.id], ["uncertain", DEEP.id], ["found", DEEP.id]]);
-    expect(body.results[0]).toMatchObject({ match_probability: null });
+    const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/1`, DEEP_TEXT, "10.1000/1"]);
+    expect(body.results.map((r: any) => [r.status, r.work_id, r.match_probability, r.matched_on])).toEqual([
+      ["uncertain", DEEP.id, null, "identifier"], ["uncertain", DEEP.id, null, "text"], ["found", DEEP.id, null, "identifier"]]);
+    expect(body.results[0].identifiers[0].status).toBe("not_compared");
+    expect(cost).toBe("0");
+    expect(body.meta.cost_usd).toBe(0);
+  });
+
+  it("answers error, free, when a miss rests on a search that failed or a Jev that didn't answer", async () => {
+    // every "title.search" with an OR fails; the others find nothing
+    stub({ searchFails: (t) => / or /.test(t) });
+    const failed = await check([ABSENT_TEXT, `${ABSENT_TEXT} doi:10.1000/1`, "10.1000/1"]);
+    expect(failed.body.results.map((r: any) => r.status)).toEqual(["error", "error", "found"]);
+    expect(failed.body.results[0]).toMatchObject({ work: null, identifiers: [], text_searched: false });
+    expect(failed.cost).toBe("0");
+    // the search finds a work that the title score alone rejects
+    const near = "Kim A. Deep learning of kelp forest canopies under warming seas. Ecology. 2019;1:2.";
+    stub({ jev: () => null, finds: () => [DEEP] });
+    expect((await check([near, "10.1000/1"])).body.results[0].status).toBe("error");
+    stub({ finds: () => [DEEP], jev: () => ({ c1: 0.01, none: 0.99 }) });
+    expect((await check([near])).body.results[0].status).toBe("not_found");
+  });
+
+  it("takes a search the API refuses for its wording as a miss, not an outage", async () => {
+    stub({ searchFails: (t) => / or /.test(t), failure: () => json({ message: "A * wildcard needs 3 characters" }, 400) });
+    expect((await check([ABSENT_TEXT])).body.results[0].status).toBe("not_found");
+  });
+
+  it("says uncertain, with no work, when Jev can't tell which of the works found it is", async () => {
+    stub({ jev: () => ({ c1: 0.2, none: 0.2, unknown: 0.6 }) });
+    const { body, cost } = await check([DEEP_TEXT]);
+    expect(body.results[0]).toMatchObject({ status: "uncertain", work_id: null, work: null, matched_on: null, match_probability: null });
     expect(cost).toBe("10");
   });
 
-  it("puts Jev's bands on found and uncertain, for an ID and for text", async () => {
-    for (const [p, status] of [[0.7, "found"], [0.69, "uncertain"], [0.5, "uncertain"]] as const) {
+  it("puts Jev's bands on found and uncertain, for an ID and for text, on the rounded number", async () => {
+    for (const [p, status, shown] of [[0.7, "found", 0.7], [0.696, "found", 0.7], [0.694, "uncertain", 0.69], [0.496, "uncertain", 0.5], [0.494, "not_found", null]] as const) {
       stub({ jev: () => ({ c1: p, none: 0.2 }) });
       const { body } = await check([DEEP_TEXT, `${DEEP_TEXT} doi:10.1000/1`]);
-      expect(body.results.map((r: any) => r.status)).toEqual([status, status]);
+      expect([body.results[0].status, body.results[0].match_probability]).toEqual([status, shown]);
+      if (shown) expect([body.results[1].status, body.results[1].match_probability]).toEqual([status, shown]);
     }
+  });
+
+  it("finds a title in another script", async () => {
+    const ru = work("W9", "Проблема Борсука и хроматические числа", 2001, "Andrei Raigorodskii");
+    stub({ finds: (t) => (/проблема/.test(t) ? [ru] : []) });
+    const { body } = await check(["Райгородский А. М. Проблема Борсука и хроматические числа // Успехи математических наук. 2001. Т. 56."]);
+    expect(body.results[0]).toMatchObject({ status: "found", work_id: ru.id });
   });
 
   it("flags retracted and pulled works, found by ID or text", async () => {
     const { body } = await check(["10.1000/3", "Gautret P, Lagier JC. Hydroxychloroquine and azithromycin treatment. Nature. 2020;1:2.", "openalex:W4", "Kelp A. Kelp forests of the withdrawn coast. Nature. 2019;3:4."]);
-    expect(body.results.map((r: any) => [r.status, r.is_retracted, r.is_pulled])).toEqual([["found", true, true], ["found", true, true], ["found", false, true], ["found", false, true]]);
+    expect(body.results.map((r: any) => [r.status, r.work.is_retracted, r.work.is_pulled])).toEqual([["found", true, true], ["found", true, true], ["found", false, true], ["found", false, true]]);
     for (const c of searches()) expect(c.url).toContain("include_pulled=true");
   });
 
@@ -221,9 +349,9 @@ describe("POST /references/check", () => {
     const refs = [ABSENT_TEXT, "10.1000/2", DEEP_TEXT, `${DEEP_TEXT} doi:10.1000/2`, BLAST_TEXT, "10.1000/1", `${BLAST_TEXT} doi:10.1000/2`];
     const { body, cost } = await check(refs);
     expect(body.results.map((r: any) => r.raw_reference_string)).toEqual(refs);
-    expect(body.results.map((r: any) => r.status)).toEqual(["not_found", "found", "found", "id_mismatch", "found", "found", "found"]);
-    expect(body.meta).toEqual({ count: 7, found: 5, uncertain: 0, id_mismatch: 1, not_found: 1, error: 0, text_searches: 4 });
-    expect(cost).toBe("40");
+    expect(body.results.map((r: any) => r.status)).toEqual(["not_found", "found", "found", "found", "found", "found", "found"]);
+    expect(body.meta).toEqual({ count: 7, found: 6, uncertain: 0, not_found: 1, error: 0, identifier_mismatches: 1, text_searches: 4, cost_usd: 0.0041 });
+    expect(cost).toBe("41");
   });
 
   it("lets one reference error, free, while the rest stand", async () => {
@@ -237,6 +365,7 @@ describe("POST /references/check", () => {
   });
 
   it("refuses a bad request before any call, free", async () => {
+    const reasons: Record<number, string> = { 413: "too_large" };
     const cases: Array<[Request, number]> = [
       [post("{not json"), 400], [post("null"), 400], [post({}), 400], [post({ references: "x" }), 400], [post({ references: [] }), 400],
       [post({ references: Array(101).fill("10.1000/1") }), 400], [post({ references: [DEEP_TEXT, 5] }), 400],
@@ -247,7 +376,7 @@ describe("POST /references/check", () => {
     for (const [req, status] of cases) {
       const res = await handle(req, ENV);
       expect([res.status, res.headers.get("X-Credits-Cost")]).toEqual([status, "0"]);
-      expect(((await res.json()) as any).error).toBeTruthy();
+      expect(await res.json()).toEqual({ error: expect.any(String), message: expect.any(String), reason: reasons[status] ?? "invalid_request" });
     }
     expect(calls).toHaveLength(0);
   });
@@ -261,7 +390,7 @@ describe("POST /references/check", () => {
   it("refuses, before any work, a list that could cost more than the caller has left", async () => {
     const refs = [DEEP_TEXT, BLAST_TEXT, "10.1000/1"];
     const poor = await check(refs, { "X-Credits-Remaining": "19" });
-    expect([poor.res.status, poor.cost]).toEqual([429, "0"]);
+    expect([poor.res.status, poor.cost, poor.res.headers.get("Retry-After"), poor.body.reason]).toEqual([429, "0", null, "insufficient_credits"]);
     expect(calls).toHaveLength(0);
     expect((await check(["10.1000/1"], { "X-Credits-Remaining": "0" })).res.status).toBe(200);
     expect((await check(refs, { "X-Credits-Remaining": "20" })).res.status).toBe(200);
@@ -271,8 +400,8 @@ describe("POST /references/check", () => {
     for (const state of ["ORANGE", "RED"]) {
       resetSearchHealth();
       stub({ health: () => json({ state }) });
-      const { res, cost } = await check([DEEP_TEXT]);
-      expect([res.status, res.headers.get("Retry-After"), cost]).toEqual([503, "300", "0"]);
+      const { res, body, cost } = await check([DEEP_TEXT]);
+      expect([res.status, res.headers.get("Retry-After"), cost, body.reason]).toEqual([503, "300", "0", "search_overloaded"]);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.headers.get("X-Health-Key")).toBe("health-secret");
       expect(calls[0]!.url).not.toContain("secret");
@@ -303,7 +432,7 @@ describe("POST /references/check", () => {
     expect(JSON.stringify(calls.map((c) => [c.url, [...c.headers], c.body]))).not.toContain("caller-secret");
     for (const k of ["OPENALEX_SERVICE_KEY", "TYPESAFE_API_KEY", "SEARCH_HEALTH_KEY"]) {
       const res = await handle(post({ references: [DEEP_TEXT] }), { ...ENV, [k]: undefined });
-      expect(res.status).toBe(503);
+      expect([res.status, res.headers.get("Retry-After"), ((await res.json()) as any).reason]).toEqual([503, "30", "unavailable"]);
     }
   });
 
@@ -317,6 +446,37 @@ describe("POST /references/check", () => {
     expect(body.results.map((r: any) => r.status)).toEqual(["uncertain", "found"]);
     expect(jevCalls()).toHaveLength(3);
     expect((await check([BLAST_TEXT])).body.results[0].status).toBe("found");
+  });
+
+  it("stops asking Jev after three failures in a row, for that call only", async () => {
+    stub({ jev: () => null });
+    await check([...Array(20).fill(`${DEEP_TEXT} doi:10.1000/1`)]);
+    // each failure is two tries, and up to three more references were already waiting on Jev
+    expect(jevCalls().length).toBeGreaterThanOrEqual(6);
+    expect(jevCalls().length).toBeLessThanOrEqual(12);
+    let n = 0;
+    stub({ jev: (st) => (n++ % 4 < 2 ? null : truthfulJev(st)) });   // one failure, then answers: never three in a row
+    const { body } = await check(Array(12).fill(DEEP_TEXT));
+    expect(body.results.at(-1).status).toBe("found");
+  });
+
+  it("starts no reference after 45 s, and answers what it has", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let n = 0;
+    stub({ onLookup: () => { if (++n === 4) vi.setSystemTime(Date.now() + 45_000); } });
+    const { res, body, cost } = await check(Array(10).fill("10.1000/1"));
+    expect([res.status, cost]).toEqual([200, "0"]);
+    expect(body.meta.error).toBeGreaterThanOrEqual(3);
+    expect(body.meta.found + body.meta.error).toBe(10);
+    expect(body.meta.found).toBeGreaterThanOrEqual(4);
+    expect(body.results.at(-1)).toMatchObject({ status: "error", note: expect.stringMatching(/ran out of time.*Send it again/) });
+  });
+
+  it("answers 503 when no reference could be checked", async () => {
+    stub({ searchFails: () => true });
+    const { res, body, cost } = await check([DEEP_TEXT, BLAST_TEXT]);
+    expect([res.status, res.headers.get("Retry-After"), cost]).toEqual([503, "30", "0"]);
+    expect(body).toEqual({ error: expect.any(String), message: expect.any(String), reason: "unavailable" });
   });
 
   it("gives Jev 5 s", async () => {
@@ -351,6 +511,6 @@ describe("POST /references/check", () => {
     expect(lines).toHaveLength(2);
     for (const l of lines) expect(l).not.toMatch(/secret|Bearer|LeCun|Altschul/);
     expect(JSON.parse(lines[0]!)).toMatchObject({ event: "reference_check", v: 1, status: 200, user_id: "user-abc", org_id: "org-xyz", count: 2, found: 1, credits: 10, search_health: "GREEN", failures: ["openalex 403"] });
-    expect(JSON.parse(lines[1]!)).toMatchObject({ status: 400, credits: 0 });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ status: 400, credits: 0, error: "invalid_request" });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { matchFreeText, orFallbackWords } from "../src/references";
-import type { OpenAlexClient } from "../src/openalex";
+import { OpenAlexError, type OpenAlexClient } from "../src/openalex";
 
 /** A fake client: answers each /works call by its filter, and records the filters asked for. */
 function fakeClient(answer: (filter: string) => any[]) {
@@ -93,5 +93,26 @@ describe("orFallbackWords", () => {
     expect(w.length).toBeLessThanOrEqual(6);
     expect(w).toContain("quantitative");
     expect(w).not.toContain("analysis");
+  });
+  it("searches words of other scripts as they are written: the index tells й from и", () => {
+    expect(orFallbackWords("Английский язык")).toEqual(["английский", "язык"]);
+  });
+});
+
+describe("what a miss rests on", () => {
+  const citation = "Smith J. Songbird migration in urban heat islands. Ecology. 2019;570:123-130.";
+  const near = work("W3", "Songbird migration in urban gardens and parks", 2019);
+  it("says when a search failed, but not when the API refused its wording", async () => {
+    for (const [status, failed] of [[500, true], [400, false]] as const) {
+      const { client } = fakeClient((f) => { if (f.includes(" OR ")) throw new OpenAlexError("x", status); return []; });
+      expect((await matchFreeText(client, citation, "id")).search_failed).toBe(failed);
+    }
+  });
+  it.each([
+    [{ picked: true, best: 0, p: 0.9, none: 0.1 }, "picked"], [{ picked: false, best: 0, p: 0.1, none: 0.8, unknown: 0.1 }, "none"],
+    [{ picked: false, best: 0, p: 0.1, none: 0.3, unknown: 0.6 }, "unknown"], [null, "unavailable"],
+  ])("says what Jev said: %j is %s", async (answer, jev) => {
+    const { client } = fakeClient(() => [near]);
+    expect((await matchFreeText(client, citation, "id", async () => answer)).jev).toBe(jev);
   });
 });

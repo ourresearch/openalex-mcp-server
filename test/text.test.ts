@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle } from "../src/text";
+import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle, tokens } from "../src/text";
 
 const guessTitle = (citation: string) => titleHypotheses(citation)[0]!;
 
@@ -71,5 +71,26 @@ describe("text helpers", () => {
     expect(mainTitle("Potentialities: Collected Essays in Philosophy")).toBe("Potentialities");
     expect(mainTitle("Adam: A method for stochastic optimization")).toBeNull();
     expect(mainTitle("Deep learning")).toBeNull();
+  });
+});
+
+describe("other scripts", () => {
+  it("leaves the words of Latin text as they were: accents off, symbols and lone letters of other scripts out", () => {
+    expect([...tokens("Sørensen's 2(-ΔΔCT) Method for β-catenin and αβ T cells: naïve Łódź, TNF-α")]).toEqual(["rensen", "ct", "method", "catenin", "cells", "naive", "odz", "tnf"]);
+  });
+  it.each([
+    ["Проблема Борсука и ёлки", ["проблема", "борсука", "елки"]], ["Εκπαίδευση ενηλίκων", ["εκπαιδευση", "ενηλικων"]], ["التعليم في الإسلام", ["التعليم", "في", "الاسلام"]],
+    ["microRNA研究进展", ["microrna", "研究", "究进", "进展"]], ["に関する", ["に関", "関す", "する"]], ["교육 연구", ["교육", "연구"]],
+  ])("reads %s", (title, words) => {
+    expect([...tokens(title)]).toEqual(words);
+  });
+  it.each([
+    ["章莺,陈江华.microRNA研究进展[J].国际移植与血液净化杂志,2014,12(4):8-11.", "microRNA研究进展"],
+    ["Матросова Л. Н. Инновационное развитие экономики // Экономический вестник Донбасса. 2013. № 2.", "Инновационное развитие экономики"],
+    ["Αναστασία Ράικου. Εκπαίδευση ενηλίκων και τριτοβάθμια εκπαίδευση. 2013.", "Εκπαίδευση ενηλίκων και τριτοβάθμια εκπαίδευση"],
+    ["حسين أمين. التعليم في الإسلام. حوليات كلية الآداب والعلوم الإنسانية, 2005.", "التعليم في الإسلام"],
+    ["越川 正三. 「三四郎」における「影響」. 関西大学文学論集, 1989, 39: 1.", "「三四郎」における「影響」"],
+  ])("guesses the title of %s", (citation, title) => {
+    expect(guessTitle(citation)).toBe(title);
   });
 });

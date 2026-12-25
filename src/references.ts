@@ -11,8 +11,8 @@
  * citation holds, year, authors, venue, volume/first page (which pick the right copy of a co-published article), and
  * its type (a review, a peer review or a journal's front matter is not the cited work).
  */
-import { pulledParams, type OpenAlexClient, type ListResponse } from "./openalex";
-import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, contentTokens, venueness, venueCoverage, tokenKey, mainTitle } from "./text";
+import { OpenAlexError, pulledParams, type OpenAlexClient, type ListResponse } from "./openalex";
+import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, contentTokens, inOtherScript, searchTokens, venueness, venueCoverage, tokenKey, mainTitle } from "./text";
 import { MAX_CANDIDATES, type SameWorkJudge, type SameWorkAnswer } from "./sameWork";
 
 export type MatchLabel = "exact" | "likely" | "uncertain" | "none";
@@ -30,10 +30,18 @@ export interface FreeTextMatch {
   author_consistent?: boolean | null;
   work: any | null;
   note?: string;
+  /**
+   * For the reference checker, which must tell "not in OpenAlex" from "we couldn't look" (oxjob #3401); the connector
+   * drops both. True when a search failed in a way that sending it again could cure.
+   */
+  search_failed?: boolean;
+  /** Jev's top answer, or that it gave none; absent when it had nothing to be asked about. */
+  jev?: "picked" | "none" | "unknown" | "unavailable";
 }
 
-/** primary = the citation's most title-like chunk or its main title; a later guess needs an author to agree. */
-interface Guess { text: string; weight: number; primary: boolean; venue: boolean }
+/** primary = the citation's most title-like chunk or its main title; a later guess needs an author to agree, unless it is
+ * in another script (own): surnames are read in Latin letters only, and records often transliterate the author. */
+interface Guess { text: string; weight: number; primary: boolean; venue: boolean; own: boolean }
 type Query = { filter: string; per_page: number };
 
 /** Title words too common to pick a paper out of 250M; the OR fallback skips them when it can. */
@@ -46,7 +54,7 @@ const OR_WORDS = 6;
 const PER_PAGE = 10;
 
 export function orFallbackWords(guess: string): string[] {
-  const words = [...new Set(contentTokens(guess))];
+  const words = searchTokens(guess);
   const specific = words.filter((w) => !GENERIC.has(w));
   const pool = specific.length >= Math.min(3, words.length) ? specific : words;
   return [...pool].sort((a, b) => b.length - a.length).slice(0, OR_WORDS);
@@ -108,7 +116,7 @@ function scoreCandidates(input: string, guesses: Guess[], works: any[]): Scored[
     // A one-word title ("SuRF", "Oper") matches only when the citation's best guess (or its main title) is that word,
     // never through a venue fragment like "Surf. Coat. Technol." or "Comput. & Oper. Res.".
     const tooShort = contentTokens(title).length < 2 && !guesses.some((g) => g.primary && tokenKey(g.text) === tokenKey(title));
-    const vetoed = tooShort || w.type === "paratext" || (!fit.primary && authorOk !== true);
+    const vetoed = tooShort || w.type === "paratext" || (!fit.primary && !fit.own && authorOk !== true);
     const score = weighted * (container ? 0.5 : 1) + 0.5 * recall + (yearOk ? 0.3 : 0) + (w.publication_year === year ? 0.05 : 0)
       + (authorOk ? 0.3 : 0) + 0.25 * venue + (pageOk ? 0.3 : 0) + (volumeOk ? 0.1 : 0) - (TYPE_PENALTY[w.type] ?? 0)
       + 0.01 * Math.log10(1 + (w.cited_by_count ?? 0));
@@ -175,8 +183,10 @@ function canonical(input: string, best: Scored, scored: Scored[]): any {
  * Run searches in parallel: each query's results (null if it failed); throws only if every one failed. Pulled works
  * (retracted, withdrawn, removed) stay findable: a bibliography check must match them to flag them (oxjob #2264).
  */
-async function search(client: OpenAlexClient, queries: Query[], select: string): Promise<Array<any[] | null>> {
+async function search(client: OpenAlexClient, queries: Query[], select: string, onFailure: () => void): Promise<Array<any[] | null>> {
   const settled = await Promise.allSettled(queries.map((q) => client.get<ListResponse>("/works", { ...q, select, ...pulledParams(true) })));
+  // A 400 is the API refusing this wording ("A* search" is a wildcard to it); it would refuse it again.
+  if (settled.some((s) => s.status === "rejected" && !(s.reason instanceof OpenAlexError && s.reason.status === 400))) onFailure();
   if (settled.length && settled.every((s) => s.status === "rejected")) throw (settled[0] as PromiseRejectedResult).reason;
   return settled.map((s) => (s.status === "fulfilled" ? s.value.results ?? [] : null));
 }
@@ -187,8 +197,8 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   const hyps = titleHypotheses(input, 3);
   const first = hyps[0]!;
   const main = mainTitle(first);
-  const guesses: Guess[] = hyps.map((text, i) => ({ text, weight: [1, 0.85, 0.7][i]!, primary: i === 0, venue: venueness(text) >= 0.8 }));
-  if (main) guesses.splice(1, 0, { text: main, weight: 0.9, primary: true, venue: false });
+  const guesses: Guess[] = hyps.map((text, i) => ({ text, weight: [1, 0.85, 0.7][i]!, primary: i === 0, venue: venueness(text) >= 0.8, own: inOtherScript(text) }));
+  if (main) guesses.splice(1, 0, { text: main, weight: 0.9, primary: true, venue: false, own: false });
   const fields = `${select},biblio`;
   const year = extractYear(input);
   const years = year === null ? "" : `,publication_year:${year - 1}-${year + 1}`;
@@ -199,9 +209,11 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   // when no search succeeded at all.
   let failure: unknown = null;
   let anyOk = false;
+  let searchFailed = false;
+  const onFailure = () => { searchFailed = true; };
   let firstResults: any[] | null = null;
   // The main-title record is the same work, so it shares the cited year; the filter keeps a short main title precise.
-  try { const r = await search(client, [q(first), ...(main ? [q(main, years)] : [])], fields); anyOk = true; firstResults = r[0]!; add(r); } catch (e) { failure = e; }
+  try { const r = await search(client, [q(first), ...(main ? [q(main, years)] : [])], fields, onFailure); anyOk = true; firstResults = r[0]!; add(r); } catch (e) { failure = e; }
   let scored = scoreCandidates(input, guesses, [...seen.values()]);
   // Done after one round trip only on an exact, corroborated title whose pages don't contradict the citation (a
   // co-published article's other copies may sit beyond the first ten results).
@@ -215,19 +227,21 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
     if (year !== null && !(firstResults && firstResults.length < PER_PAGE)) fallbacks.push(q(first, years));
     const next = guesses.find((g) => !g.primary && !g.venue);
     if (next) fallbacks.push(q(next.text, "", 5));
-    if (fallbacks.length) try { add(await search(client, fallbacks, fields)); anyOk = true; } catch (e) { failure ??= e; }
+    if (fallbacks.length) try { add(await search(client, fallbacks, fields, onFailure)); anyOk = true; } catch (e) { failure ??= e; }
     scored = scoreCandidates(input, guesses, [...seen.values()]);
   }
   if (!anyOk && failure) throw failure;
-  if (!scored[0]) return { match: "none", work: null, note: "No work in OpenAlex has a similar title." };
+  if (!scored[0]) return { match: "none", work: null, note: "No work in OpenAlex has a similar title.", search_failed: searchFailed };
   // Jev picks among the five best-scored candidates that aren't vetoed (oxjob #1330); the score above only
   // decides when Jev can't answer. Either way canonical() then prefers the cited work's own record.
   let best = scored[0];
   let match = label(best);
   let jev: SameWorkAnswer | null = null;
+  let verdict: FreeTextMatch["jev"];
   if (judge) {
     const shown = scored.filter((s) => !s.vetoed).slice(0, MAX_CANDIDATES);
     jev = shown.length ? await judge(input, year, shown.map((s) => s.w)) : null;
+    if (shown.length) verdict = !jev ? "unavailable" : jev.picked ? "picked" : (jev.none ?? 0) > (jev.unknown ?? 0) ? "none" : "unknown";
     if (jev) {
       best = shown[jev.best]!;
       match = jev.picked ? labelFromP(jev.p) : "none";
@@ -245,5 +259,7 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
     note: match === "none"
       ? "Closest title in OpenAlex is not a convincing match: the work may be missing from OpenAlex (a famous book is sometimes held only as reviews of it), or the reference garbled or fabricated."
       : match === "uncertain" ? "Partial title match; check the author list and year before trusting it." : undefined,
+    search_failed: searchFailed,
+    jev: verdict,
   };
 }
