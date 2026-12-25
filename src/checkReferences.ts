@@ -53,12 +53,15 @@ export interface PrintedId {
   value: string;
   /** The same ID in a form workPath reads; two spellings of one ID share it. */
   lookup: string;
+  /** For a DOI in a link that ends like a page of the publisher's site: the DOI without that ending, tried when `value` misses. */
+  orElse?: string;
 }
 
 /** IDs looked up per reference; any more are only taken out of the text. */
 export const MAX_IDS = 4;
 
-const DOI = /\b10\.\d{4,9}\/[^\s"'<>“”’«»。，；、）】》]+/gi;
+/** A link may write the "/" and what is around the DOI percent-encoded. */
+const DOI = /(?:\b|(?<=%2F|%3D))10\.\d{4,9}(?:\/|%2F)[^\s"'<>“”’«»。，；、）】》]+/gi;
 const OLD_ARXIV = String.raw`[a-z][a-z-]*(?:\.[a-z][a-z-]*)?\/\d{7}`;
 /** IDs other than DOIs as references print them, URL forms included; the first group that matched is the ID. Spaces are single by then. */
 const PRINTED: Array<{ type: IdKind; re: RegExp }> = [
@@ -103,13 +106,31 @@ function trimDoi(raw: string): string {
   return raw.slice(0, end);
 }
 
+/** What publishers' links add after a DOI: "/full", "/pdf", ".pdf", ".full.pdf", a closing "/". */
+const LINK_ENDING = /(?:\/(?:full(?:\/html|text|-text)?|fulltext\.html|pdf|epdf|abstract|epub|html|meta)|(?:\.(?:full|abstract))?\.pdf(?:\+html)?|\.(?:full|abstract|full-text))?\/?$/i;
+/** bioRxiv's and medRxiv's links also add the version. */
+const RXIV_VERSION = /^(10\.(?:1101|64898)\/[\d.]+)v\d+$/i;
+
+function withoutLinkEnding(doi: string): string {
+  return doi.replace(LINK_ENDING, "").replace(RXIV_VERSION, "$1");
+}
+
+/** A DOI from a link, percent-decoded; null when it doesn't decode. */
+function decodeDoi(doi: string): string | null {
+  try {
+    return trimDoi(decodeURIComponent(doi).split(/\s/)[0]!);
+  } catch {
+    return null;
+  }
+}
+
 /** Where the URL or the "doi:" that leads up to an ID begins, given the text before the ID; its length when there is none. */
 function leadIn(before: string): { at: number; url: string } {
   const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("<"), before.lastIndexOf('"')) + 1;
   const token = before.slice(from);
-  let at = token.search(/https?:\/\/|www\.|(?:doi|arxiv|openalex|europepmc)\.org\/|ncbi\.nlm\.nih\.gov\//i);
+  let at = token.search(/https?:\/\/|www\.|\.[a-z]{2,10}\//i);
   if (at >= 0) {
-    while (at > 0 && /[a-z.]/i.test(token[at - 1]!)) at--;   // "dx." of "dx.doi.org/"
+    while (at > 0 && /[a-z\d.-]/i.test(token[at - 1]!)) at--;   // the "dx.doi" of "dx.doi.org/"
     return { at: from + at, url: token.slice(at) };
   }
   const label = /\bdoi ?:? ?$/i.exec(before.slice(-6));
@@ -137,16 +158,24 @@ export function splitReference(ref: string): { ids: PrintedId[]; text: string } 
       const inUrl = !!lead.url || /^[a-z.]+\//i.test(m[0]);
       let end = m.index + m[0].length;
       let id: string;
+      let orElse: string | undefined;
       if (type === "doi") {
         // In a URL, "?utm_source=..." and "#abstract" are the link's, as is "&type=printable" when the DOI is itself a parameter.
         const cut = inUrl ? m[0].search(lead.url.includes("?") ? /[?#&]/ : /[?#]/) : -1;
         id = trimDoi(cut < 0 ? m[0] : m[0].slice(0, cut));
         if (cut < 0) end = m.index + id.length;
+        if (inUrl) {
+          id = decodeDoi(id) ?? id;
+          const shorter = withoutLinkEnding(id);
+          if (shorter !== id) orElse = shorter;
+        }
+        // "10.1016%2Fj.x" outside a link, or in one that doesn't decode, is no DOI.
+        if (!/^10\.\d+\/./.test(id)) continue;
       } else {
         id = m.slice(1).find((g) => g !== undefined)!;
         if (inUrl) end += /^[^\s<>"]*/.exec(text.slice(end))![0].length;
       }
-      found.push(printedId(type, id));
+      found.push({ ...printedId(type, id), ...(orElse ? { orElse } : {}) });
       kept += `${before.slice(0, lead.at)} ${type === "arxiv" || /^10\.48550\/arxiv\./i.test(id) ? "arXiv" : ""} `;
       at = end;
     }
@@ -268,7 +297,17 @@ export function checkError(ref: string, note = COULD_NOT_CHECK): CheckedReferenc
 export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge): Promise<{ result: CheckedReference; credits: number }> {
   const { ids, text } = splitReference(ref);
   const printed: Array<{ id: PrintedId; work: any | null }> = [];
-  for (const id of ids) printed.push({ id, work: await lookUp(client, id) });
+  for (const asPrinted of ids) {
+    let id = asPrinted;
+    let work = await lookUp(client, id);
+    if (!work && id.orElse) {
+      const shorter = printedId("doi", id.orElse);
+      work = await lookUp(client, shorter);
+      if (work) id = shorter;
+    }
+    // A DOI printed bare and again inside a publisher's link is one ID.
+    if (!printed.some((x) => x.id.lookup === id.lookup)) printed.push({ id, work });
+  }
   const works = [...new Map(printed.filter((x) => x.work).map((x) => [x.work.id, x.work])).values()];
 
   const answer = (status: Exclude<CheckStatus, "error">, a: {
@@ -314,7 +353,7 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
       const work = works[same.best]!;
       return answer(p >= FOUND_P ? "found" : "uncertain", {
         work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: p >= FOUND_P ? "" : CANT_TELL,
-        idStatus: (w) => (w.id === work.id ? "match" : p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
+        idStatus: (w) => (w.id === work.id ? (p >= FOUND_P ? "match" : "uncertain") : p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
       });
     }
     none = same.none ?? 0;
@@ -328,7 +367,7 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
   const byJev = m.matcher === "jev";
   const found = !!m.work && byJev && m.match_p! >= FOUND_P;
   const idStatus = (w: any): IdentifierStatus => {
-    if (w.id === m.work?.id) return "match";
+    if (w.id === m.work?.id) return found ? "match" : "uncertain";
     if (m.work && sameTitle(w.display_name, m.work.display_name)) return "uncertain";   // two records of one work
     return none >= SURE_P || (none >= UNCERTAIN_P && found) ? "mismatch" : "uncertain";
   };

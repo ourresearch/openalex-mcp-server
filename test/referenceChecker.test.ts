@@ -34,7 +34,7 @@ const truthfulJev = (state: any): Record<string, number> => {
   return hit ? { [hit.key]: 0.96, none: 0.04 } : { ...Object.fromEntries(state.candidates.map((c: any) => [c.key, 0.02])), none: 0.9 };
 };
 
-interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void }
+interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean }
 let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
 const jevCalls = () => calls.filter((c) => c.url === JEV_URL);
@@ -51,6 +51,7 @@ function stub(world: World = {}) {
       return probabilities ? json({ answers: { cited_work: { probabilities } } }) : json({}, 503);
     }
     if (url.endsWith("/search-health")) return world.health?.() ?? json({ state: "GREEN" });
+    if (world.really?.(url)) return json(DEEP);
     const byId = url.match(/\/works\/(?:https:\/\/doi\.org\/10\.1000\/|pmid:|pmcid:|https:\/\/doi\.org\/10\.48550\/arxiv\.1706\.0000)?W?(\d+)\?/i);
     if (byId) world.onLookup?.();
     if (byId) return WORKS[Number(byId[1]) - 1] ? json(WORKS[Number(byId[1]) - 1]) : json({ error: "Not found" }, 404);
@@ -114,6 +115,28 @@ describe("splitReference", () => {
     expect(splitReference(ref).text).toBe("");
   });
 
+  it.each<[string, string, string | undefined]>([
+    ["https://www.frontiersin.org/articles/10.3389/fpsyg.2020.00001/full", "10.3389/fpsyg.2020.00001/full", "10.3389/fpsyg.2020.00001"],
+    ...["pdf", "abstract", "epub", "html", "meta", "fulltext", "full/html"].map((e): [string, string, string] => [`https://x.org/10.1234/ab.1/${e}`, `10.1234/ab.1/${e}`, "10.1234/ab.1"]),
+    ["link.springer.com/content/pdf/10.1007/s11205-012-0199-1.pdf", "10.1007/s11205-012-0199-1.pdf", "10.1007/s11205-012-0199-1"],
+    ["https://x.org/10.1234/ab.1.full.pdf", "10.1234/ab.1.full.pdf", "10.1234/ab.1"],
+    ...["v1", "v2.full", "v1.full.pdf", "v1.full.pdf+html"].map((e): [string, string, string] => [`https://www.biorxiv.org/content/10.1101/2020.01.01.123456${e}`, `10.1101/2020.01.01.123456${e}`, "10.1101/2020.01.01.123456"]),
+    ["https://www.researchsquare.com/article/10.21203/rs.3.rs-1/v1", "10.21203/rs.3.rs-1/v1", undefined],
+    ["https://doi.org/10.1016%2FS0140-6736%2820%2930183-5", "10.1016/S0140-6736(20)30183-5", undefined],
+    ["https://x.org/go?url=https%3A%2F%2Fdoi.org%2F10.1016%2Fj.x.2020.1&k=1", "10.1016/j.x.2020.1", undefined],
+    ["https://doi.org/10.1002/1097-0258(19980815)17:15%3C1661::AID-SIM968%3E3.0.CO;2-2", "10.1002/1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2", undefined],
+    ["https://doi.org/10.1234/a%ZZb", "10.1234/a%ZZb", undefined],
+    ["doi:10.1234/ab.1/full", "10.1234/ab.1/full", undefined],
+  ])("reads the DOI in %s", (ref, value, orElse) => {
+    const { ids, text } = splitReference(ref);
+    expect([ids.length, ids[0]!.value, ids[0]!.orElse, text]).toEqual([1, value, orElse, ""]);
+    expect(splitReference(`${DEEP_TEXT} ${ref}`).text).toBe(DEEP_TEXT);
+  });
+
+  it("leaves an encoded DOI that is in no link, or doesn't decode, in the text", () => {
+    for (const ref of [`${DEEP_TEXT} 10.1016%2Fj.x`, `${DEEP_TEXT} https://doi.org/10.1016%2Fj%ZZ`]) expect(splitReference(ref)).toEqual({ ids: [], text: ref });
+  });
+
   it("looks an old arXiv ID up without its subject class", () => {
     expect(splitReference("arXiv:cond-mat.mes-hall/0501001").ids[0]!.lookup).toBe("10.48550/arxiv.cond-mat/0501001");
   });
@@ -139,7 +162,7 @@ describe("splitReference", () => {
 
   it("stays quick on hostile text", () => {
     const t = Date.now();
-    for (const unit of ["PMCID ", "PMC: ", "/PMC1", "doi.org/", "dx.", "www.", "a.", "arxiv:", "arxiv a-", "a-", "10.1234/(", "10.1234/)", "10.1234/a?", "openalex:", "[a", "ncbi.nlm.nih.gov/", "Α", "학", "に", "中。", " //", "Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 "]) {
+    for (const unit of ["PMCID ", "PMC: ", "/PMC1", "doi.org/", "dx.", "www.", "a.", "arxiv:", "arxiv a-", "a-", "10.1234/(", "10.1234/)", "10.1234/a?", "/full", "10.1234/a%2F", "%2F10.1234%2F", ".org/", "v1", "openalex:", "[a", "ncbi.nlm.nih.gov/", "Α", "학", "に", "中。", " //", "Aa-", "Aa ", "A. ", "https://", "arxiv ", "PMC", "10.1234/", "doi", "W1 "]) {
       const s = unit.repeat(400).slice(0, 999) + "!";
       splitReference(s);
       splitReference(`10.1234/${s.replace(/ /g, "")}`);
@@ -208,6 +231,25 @@ describe("one reference", () => {
     expect(body.results[0].identifiers[0]).toMatchObject({ status: "mismatch", work_id: RETRACTED.id, work: { is_retracted: true, is_pulled: true } });
     expect(body.results[0].note).toContain("Not found in OpenAlex");
     expect(body.results[0].is_retracted).toBeUndefined();
+  });
+
+  it("tries a link's DOI as printed, then without the publisher's ending", async () => {
+    const { body } = await check(["https://x.org/10.1000/1/full", "https://x.org/10.9999/nope/full", `${DEEP_TEXT} doi:10.1000/1 https://x.org/10.1000/1/full`]);
+    expect(ids(body.results[0])).toEqual([["10.1000/1", "not_compared", DEEP.id]]);
+    expect(ids(body.results[1])).toEqual([["10.9999/nope/full", "not_found", null]]);
+    expect(ids(body.results[2])).toEqual([["10.1000/1", "match", DEEP.id]]);
+    // a DOI that really ends in "/full" is found as printed, with no second lookup
+    stub({ really: (url) => url.includes("10.1000/1/full") });
+    expect(ids((await check(["https://x.org/10.1000/1/full"])).body.results[0])).toEqual([["10.1000/1/full", "not_compared", DEEP.id]]);
+    expect(calls.filter((c) => c.url.includes("/works/"))).toHaveLength(1);
+  });
+
+  it("calls an ID a match only when the reference is found", async () => {
+    stub({ jev: () => ({ c1: 0.6, none: 0.3 }) });
+    expect((await check([`${DEEP_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "uncertain", matched_on: "identifier", identifiers: [{ status: "uncertain" }] });
+    let n = 0;
+    stub({ jev: () => (n++ ? { c1: 0.6, none: 0.3 } : { c1: 0.2, none: 0.6 }) });
+    expect((await check([`${DEEP_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "uncertain", matched_on: "text", work_id: DEEP.id, identifiers: [{ status: "uncertain" }] });
   });
 
   it("asks Jev once about all the works the printed IDs belong to", async () => {
