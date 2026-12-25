@@ -20,6 +20,8 @@ export interface OpenAlexClientOptions {
    * default flips (oxjob #1555), for local runs and the smoke. Unset in production.
    */
   oqlStyle?: string;
+  /** How many times a request refused by a per-second limit is sent again. Default 1. */
+  rateRetries?: number;
 }
 
 export interface Budget {
@@ -76,6 +78,7 @@ export class OpenAlexClient {
   private unauthorizedFired = false;
   private readonly timeoutMs: number;
   private readonly oqlStyle?: string;
+  private readonly rateRetries: number;
   /** Credits spent through this client instance (sum of X-RateLimit-Credits-Used). */
   creditsUsed = 0;
   /** Last seen daily budget headers (X-RateLimit-Remaining/Limit/Reset). */
@@ -89,6 +92,7 @@ export class OpenAlexClient {
     this.onUnauthorized = opts.onUnauthorized;
     this.timeoutMs = opts.timeoutMs ?? 25_000;
     this.oqlStyle = opts.oqlStyle || undefined;
+    this.rateRetries = opts.rateRetries ?? 1;
   }
 
   /**
@@ -108,16 +112,24 @@ export class OpenAlexClient {
     return url.toString();
   }
 
-  /** GET with one automatic retry on transient failures (query timeout, 1 rps semantic limit, 5xx). */
+  /** GET, sent again on transient failures (query timeout, a per-second limit, 5xx): see retrying(). */
   async get<T = any>(path: string, params: Params = {}): Promise<T> {
-    try {
-      return await this.getOnce<T>(path, params);
-    } catch (e) {
-      if (e instanceof OpenAlexError && e.transient) {
-        await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000 + 200)));
-        return await this.getOnce<T>(path, params);
+    return this.retrying(() => this.getOnce<T>(path, params));
+  }
+
+  /**
+   * One retry for a transient failure, `rateRetries` for a per-second limit. With more than one, each wait has a random part:
+   * requests refused together would otherwise come back together and be refused again (oxjob #3401).
+   */
+  private async retrying<T>(send: () => Promise<T>): Promise<T> {
+    for (let tried = 0; ; tried++) {
+      try {
+        return await send();
+      } catch (e) {
+        if (!(e instanceof OpenAlexError && e.transient) || tried >= (e.status === 429 ? this.rateRetries : 1)) throw e;
+        const spread = e.status === 429 && this.rateRetries > 1 ? Math.random() * 1000 * (tried + 1) : 200;
+        await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000 + spread)));
       }
-      throw e;
     }
   }
 
@@ -128,15 +140,7 @@ export class OpenAlexClient {
   async post<T = any>(body: Record<string, any>, query: Params = {}): Promise<T> {
     const url = this.buildUrl("/", { oql_style: this.oqlStyle, ...query });
     const init = { method: "POST" as const, body: JSON.stringify(body), contentType: "application/json" };
-    try {
-      return await this.request<T>(url, init);
-    } catch (e) {
-      if (e instanceof OpenAlexError && e.transient) {
-        await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000 + 200)));
-        return await this.request<T>(url, init);
-      }
-      throw e;
-    }
+    return this.retrying(() => this.request<T>(url, init));
   }
 
   /**

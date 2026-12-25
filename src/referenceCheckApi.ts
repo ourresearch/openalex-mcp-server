@@ -47,6 +47,11 @@ const CONCURRENCY = 4;
 const JEV_TIMEOUT_MS = 5000;
 /** After this many Jev failures in a row, each of them already a retry, the rest of the call goes without: Jev is down. */
 const JEV_FAILURES = 3;
+/**
+ * All callers share the service account's per-second limit, which is there to protect search, so lists that overlap are told to
+ * wait. Six spread-out tries is about 12 s at worst.
+ */
+const RATE_RETRIES = 6;
 /** References not started this long after the call began are answered `error`; the ones running finish. */
 const DEADLINE_MS = 45_000;
 
@@ -152,7 +157,7 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
     return refuse(429, "insufficient_credits", "Insufficient credits", `This list can cost up to ${most} credits and you have ${remaining} left. Nothing was checked or charged. Send fewer references, or see https://openalex.org/pricing.`);
   }
 
-  const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE });
+  const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE, rateRetries: RATE_RETRIES });
   const whileUp = untilJevIsDown();
   const jev = [env.TYPESAFE_API_KEY, (...args: Parameters<typeof fetch>) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false }] as const;
   const [judge, compare] = [whileUp(jevJudge(...jev)), whileUp(jevComparer(...jev))];

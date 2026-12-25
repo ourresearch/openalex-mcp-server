@@ -62,6 +62,39 @@ describe("OpenAlexClient", () => {
   });
 });
 
+describe("a per-second limit (oxjob #3401)", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  const refusedTimes = (n: number, status = 429) => {
+    let sent = 0;
+    const at: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async () => { at.push(Date.now()); return ++sent <= n ? jsonResponse(status, { message: "slow down" }, { "retry-after": "1" }) : jsonResponse(200, { ok: true }); }));
+    return at;
+  };
+  const run = async (n: number, opts = {}, status = 429) => {
+    vi.useFakeTimers();
+    const at = refusedTimes(n, status);
+    const done = new OpenAlexClient({ apiKey: "k", ...opts }).get("/works").then(() => "ok", (e) => e.status);
+    await vi.runAllTimersAsync();
+    return { answer: await done, at };
+  };
+
+  it("tries once more by default, 1.2 s later", async () => {
+    const { answer, at } = await run(1);
+    expect([answer, at.length, at[1] - at[0]]).toEqual(["ok", 2, 1200]);
+    expect(await run(2).then((r) => [r.answer, r.at.length])).toEqual([429, 2]);
+  });
+  it("with rateRetries, tries that often, each wait with a random part", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const { answer, at } = await run(4, { rateRetries: 4 });
+    expect(answer).toBe("ok");
+    expect(at.slice(1).map((t, i) => t - at[i])).toEqual([1500, 2000, 2500, 3000]);
+    expect(await run(5, { rateRetries: 4 }).then((r) => [r.answer, r.at.length])).toEqual([429, 5]);
+  });
+  it("rateRetries changes nothing for a server error: one more try", async () => {
+    expect(await run(2, { rateRetries: 4 }, 503).then((r) => [r.answer, r.at.length])).toEqual([503, 2]);
+  });
+});
+
 describe("oql_style (previews the API's new-form echo before its flip, #1555)", () => {
   it("rides on POST / and the check when set; never otherwise", async () => {
     const urls: string[] = [];
