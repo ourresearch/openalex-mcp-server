@@ -2,12 +2,13 @@
  * One reference against OpenAlex (oxjob #3401). Two callers share it: the connector's resolve_references
  * (resolveReference) and the reference checker behind POST /references/check (checkReference). Both match free text
  * with references.ts and Jev (sameWork.ts). They differ on a reference that prints an ID: resolveReference trusts the
- * ID, checkReference also asks whether the rest of the reference describes that work.
+ * ID, checkReference also asks whether the rest of the reference describes that work, and then compares the title and the
+ * authors printed with those of the one work it would answer with: `found` needs neither to be different.
  */
 import { OpenAlexError, type OpenAlexClient } from "./openalex";
 import { arxivDoi, InvalidIdError, shortId, workPath } from "./ids";
 import { matchFreeText, type FreeTextMatch } from "./references";
-import type { SameWorkAnswer, SameWorkJudge } from "./sameWork";
+import type { RecordComparer, RecordComparison, SameWorkAnswer, SameWorkJudge } from "./sameWork";
 import { countWords, extractDoi, extractYear, plainMarks, titleWords, venueCoverage } from "./text";
 
 export type IdKind = "doi" | "pmid" | "pmcid" | "arxiv" | "openalex";
@@ -24,7 +25,7 @@ function bareIdKind(input: string): IdKind | null {
 // ---------------------------------------------------------------------------
 
 /** resolve_references' answer for one reference; `work` is the raw API record. */
-export type ResolvedReference = { input: string; work?: any } & Partial<Omit<FreeTextMatch, "matched_on" | "work" | "search_failed" | "jev">> & { matched_on?: "doi" | "id" | "title" };
+export type ResolvedReference = { input: string; work?: any } & Partial<Omit<FreeTextMatch, "matched_on" | "work" | "search_failed" | "jev" | "closest">> & { matched_on?: "doi" | "id" | "title" };
 
 export async function resolveReference(client: OpenAlexClient, ref: string, select: string, judge?: SameWorkJudge): Promise<ResolvedReference> {
   const input = ref.trim();
@@ -39,7 +40,7 @@ export async function resolveReference(client: OpenAlexClient, ref: string, sele
       throw e;
     }
   }
-  const { search_failed: _failed, jev: _jev, ...match } = await matchFreeText(client, input, select, judge);
+  const { search_failed: _failed, jev: _jev, closest: _closest, ...match } = await matchFreeText(client, input, select, judge);
   return { input, ...match };
 }
 
@@ -232,6 +233,8 @@ const CREDITS_ID_COMPARED = 1;
 export type CheckStatus = "found" | "uncertain" | "not_found" | "error";
 export type IdentifierStatus = "match" | "mismatch" | "not_found" | "uncertain" | "not_compared";
 
+export type Difference = "title" | "authors" | "year";
+
 export interface CheckedIdentifier {
   type: IdKind;
   value: string;
@@ -248,6 +251,8 @@ export interface CheckedReference {
   match_probability: number | null;
   work_id: string | null;
   work: WorkCard | null;
+  /** What the reference prints otherwise than `work` has it; [] when there is no work, or nothing was compared with it. */
+  differences: Difference[];
   identifiers: CheckedIdentifier[];
   text_searched: boolean;
   note?: string;
@@ -302,6 +307,12 @@ const NOTICE_TITLE = /^\W*(?:retraction(?: notice| note)?(?: to\b| for\b| of\b|:
 const REVIEW_WORDS = /book reviews?(?!\p{L})|(?:^|[.:;,([“"] ?)rev(?:iews?|\.) of(?!\p{L})|\[[^[\]]{0,40}review|\(review\)|(?<!\p{L})(?:reviews?:|reviewed|review essay|review for|rezension|recensi[oó]n|recensione|rese[nñ]a|compte rendu)(?!\p{L})/giu;
 const NOTICE_WORDS = /(?<!\p{L})(?:errat(?:um|a)|corrigend(?:um|a)|corrections?|retraction|withdrawal|addendum|expression of concern)(?!\p{L})/giu;
 
+/** Whether a citation prints a work's whole title. */
+function printsTitle(citation: string, w: any): boolean {
+  const words = (s: string) => ` ${titleWords(s).join(" ")} `;
+  return words(citation).includes(words(String(w.display_name ?? "")));
+}
+
 /**
  * Whether a work is only about the one the citation describes: a review of it, or an erratum or a retraction notice, which
  * OpenAlex may hold without the work itself. Not when the citation says that it cites the review or the notice, in words
@@ -313,8 +324,7 @@ export function isAboutTheWork(citation: string, w: any): boolean {
   const notice = NOTICE_TITLE.test(title);
   if (!notice && !ABOUT_TYPES.has(w.type) && !REVIEW_TITLE.test(title)) return false;
   // A title that says what it is, printed in full: "Review of particle physics", "A Review of: ...", "Erratum: ...".
-  const words = (s: string) => ` ${titleWords(s).join(" ")} `;
-  if ((notice || /^\W*(?:a )?(?:book )?review/i.test(title)) && words(citation).includes(words(title))) return false;
+  if ((notice || /^\W*(?:a )?(?:book )?review/i.test(title)) && printsTitle(citation, w)) return false;
   const count = (s: string) => (s.match(notice || w.type === "erratum" ? NOTICE_WORDS : REVIEW_WORDS) ?? []).length;
   if (count(citation) > count(title.replace(NOTICE_TITLE, "").replace(REVIEW_TITLE, ""))) return false;
   const venue = w.primary_location?.source?.display_name ?? w.primary_location?.raw_source_name ?? null;
@@ -331,15 +341,23 @@ export const COULD_NOT_CHECK = "This reference couldn't be checked and wasn't ch
 
 /** An answer for a reference that couldn't be checked. What its IDs are is part of what we don't know, so none is listed. */
 export function checkError(ref: string, note = COULD_NOT_CHECK): CheckedReference {
-  return { raw_reference_string: ref, status: "error", matched_on: null, match_probability: null, work_id: null, work: null, identifiers: [], text_searched: false, note };
+  return { raw_reference_string: ref, status: "error", matched_on: null, match_probability: null, work_id: null, work: null, differences: [], identifiers: [], text_searched: false, note };
 }
+
+/** Years this far apart are a difference; a preprint and its article, or online and print, are often one apart. */
+const YEARS_APART = 2;
+/** A shorter title is printed by chance ("Deep learning" within another title), so it doesn't make a missed work a candidate. */
+const TITLE_WORDS = 4;
 
 /**
  * Checks one reference, and says what it costs the caller: CREDITS_TEXT_SEARCHED when its text was searched,
  * CREDITS_ID_COMPARED when Jev compared a printed ID's work with it and no search was needed, otherwise nothing. Throws
  * when a lookup or every search fails; the caller reports that reference as an error.
+ *
+ * A work is `found` when Jev picks it, neither its title nor its authors are different from those printed, and Jev is sure
+ * enough: FOUND_P, or UNCERTAIN_P when title and authors are both the same.
  */
-export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge): Promise<{ result: CheckedReference; credits: number }> {
+export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge, compare: RecordComparer): Promise<{ result: CheckedReference; credits: number }> {
   const { ids, text } = splitReference(ref);
   const printed: Array<{ id: PrintedId; work: any | null }> = [];
   for (const asPrinted of ids) {
@@ -355,6 +373,28 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
   }
   const works = [...new Map(printed.filter((x) => x.work).map((x) => [x.work.id, x.work])).values()];
 
+  // Each work's title and authors against those printed, asked once a work; null when Jev didn't answer.
+  const asked = new Map<string, Promise<RecordComparison | null>>();
+  const compared = new Map<string, RecordComparison | null>();
+  const compareWith = (w: any): Promise<RecordComparison | null> => {
+    let answer = asked.get(w.id);
+    if (!answer) {
+      const { title, authors, publication_year: year, source: venue } = workCard(w);
+      answer = compare(ref.trim(), { title, authors, year, venue }).then((c) => { compared.set(w.id, c); return c; });
+      asked.set(w.id, answer);
+    }
+    return answer;
+  };
+  const differs = (c: RecordComparison) => c.title === "different" || c.authors === "different";
+  const sureEnough = (p: number, c: RecordComparison) => p >= FOUND_P || (p >= UNCERTAIN_P && c.title === "same" && c.authors === "same");
+  const year = extractYear(text);
+  const differences = (w: any): Difference[] => {
+    const c = compared.get(w.id);
+    if (!c) return [];
+    const yearsApart = year !== null && w.publication_year != null && Math.abs(w.publication_year - year) >= YEARS_APART;
+    return [...(["title", "authors"] as const).filter((k) => c[k] === "different"), ...(yearsApart ? ["year" as const] : [])];
+  };
+
   const answer = (status: Exclude<CheckStatus, "error">, a: {
     work?: any; on?: "identifier" | "text"; p?: number; idStatus: (work: any) => IdentifierStatus; searched?: boolean; credits?: number; note?: string;
   }) => {
@@ -362,15 +402,28 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
     const identifiers = printed.map(({ id, work: w }): CheckedIdentifier => ({
       type: id.type, value: id.value, status: w ? a.idStatus(w) : "not_found", work_id: w?.id ?? null, work: w ? workCard(w) : null,
     }));
+    const different = work ? differences(work) : [];
+    const retitled = (i: CheckedIdentifier) => {
+      const c = i.status === "uncertain" && compared.get(i.work_id!);
+      return !!c && c.title === "different" && c.authors === "same";
+    };
+    const DIFFERENCE_NOTES: Record<Difference, string> = {
+      title: "The title printed isn't this work's title.",
+      authors: "None of the authors printed is an author of this work.",
+      year: `The year printed is ${year}, this work's is ${work?.publication_year}.`,
+    };
+    const explained = a.note === CANT_TELL && different.some((d) => d !== "year");
     const notes = [
       ...identifiers.filter((i) => i.status === "not_found").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} isn't in OpenAlex.`),
       ...identifiers.filter((i) => i.status === "mismatch").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} belongs to a different work.`),
-      a.note ?? "",
+      ...different.map((d) => DIFFERENCE_NOTES[d]),
+      ...identifiers.filter(retitled).map((i) => `The printed ${ID_LABEL[i.type]} belongs to a work by the same authors under another title, perhaps a later version of it.`),
+      explained ? "" : a.note ?? "",
     ];
     const note = notes.filter(Boolean).join(" ");
     const result: CheckedReference = {
       raw_reference_string: ref, status, matched_on: work ? a.on! : null, match_probability: work ? a.p ?? null : null,
-      work_id: work?.id ?? null, work: work ? workCard(work) : null, identifiers, text_searched: !!a.searched, ...(note ? { note } : {}),
+      work_id: work?.id ?? null, work: work ? workCard(work) : null, differences: different, identifiers, text_searched: !!a.searched, ...(note ? { note } : {}),
     };
     return { result, credits: a.credits ?? 0 };
   };
@@ -387,21 +440,36 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
     const a = await judge(...args);
     return a && { ...a, p: round(a.p), ...(a.none === undefined ? {} : { none: round(a.none) }) };
   };
+  /** A printed ID's work that isn't the answer's: the wrong ID only when the comparison says so too, never on a title that is the same. */
+  const wrongId = (w: any, anotherFound: boolean): boolean => {
+    const c = compared.get(w.id);
+    return !!c && c.title !== "same" && (c.authors === "different" || anotherFound);
+  };
 
   let none = 0;
   let same: SameWorkAnswer | null = null;
+  /** The printed ID's work that Jev picked although its title or authors are different. */
+  let doubtful: any = null;
   if (works.length) {
-    same = await ask(text, extractYear(text), works);
+    // Most references print one ID, the right one: its work is compared while Jev is still picking.
+    [same] = await Promise.all([ask(text, year, works), compareWith(works[0])]);
     if (!same) return answer("uncertain", { work: works[0], on: "identifier", idStatus: () => "not_compared", note: NO_JEV });
     if (same.picked && same.p >= UNCERTAIN_P) {
       const { p } = same;
       const work = works[same.best]!;
-      const about = isAboutTheWork(text, work);
-      const found = p >= FOUND_P && !about;
-      return answer(found ? "found" : "uncertain", {
-        work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: about ? ABOUT_THE_WORK : found ? "" : CANT_TELL,
-        idStatus: (w) => (w.id === work.id ? (found ? "match" : "uncertain") : found && p >= SURE_P && !sameTitle(w.display_name, work.display_name) ? "mismatch" : "uncertain"),
-      });
+      const c = await compareWith(work);
+      if (!c) return answer("uncertain", { work, on: "identifier", p, idStatus: () => "not_compared", note: NO_JEV });
+      if (differs(c)) doubtful = work;
+      else {
+        const about = isAboutTheWork(text, work);
+        const found = sureEnough(p, c) && !about;
+        const suspect = (w: any) => found && p >= SURE_P && w.id !== work.id && !sameTitle(w.display_name, work.display_name);
+        await Promise.all(works.filter(suspect).map(compareWith));
+        return answer(found ? "found" : "uncertain", {
+          work, on: "identifier", p, credits: CREDITS_ID_COMPARED, note: about ? ABOUT_THE_WORK : found ? "" : CANT_TELL,
+          idStatus: (w) => (w.id === work.id ? (found ? "match" : "uncertain") : suspect(w) && wrongId(w, true) ? "mismatch" : "uncertain"),
+        });
+      }
     }
     none = same.none ?? 0;
   }
@@ -412,23 +480,44 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
 
   // Only Jev can say "found": the matcher's fallback, a title score, is a "maybe".
   const byJev = m.matcher === "jev";
+  const [c] = await Promise.all([m.work && byJev ? compareWith(m.work) : null, ...works.map(compareWith)]);
   const about = !!m.work && isAboutTheWork(text, m.work);
-  const found = !!m.work && byJev && m.match_p! >= FOUND_P && !about;
+  const found = !!c && !differs(c) && sureEnough(m.match_p!, c) && !about;
   const idStatus = (w: any): IdentifierStatus => {
     if (w.id === m.work?.id) return found ? "match" : "uncertain";
     if (m.work && sameTitle(w.display_name, m.work.display_name)) return "uncertain";   // two records of one work
-    return none >= SURE_P || (none >= UNCERTAIN_P && found) ? "mismatch" : "uncertain";
+    // Jev may lean to the same group's other paper, whose ID was pasted: then its title is what gives it away.
+    const against = none >= SURE_P || (found && (none >= UNCERTAIN_P || compared.get(w.id)?.title === "different"));
+    return against && wrongId(w, found) ? "mismatch" : "uncertain";
   };
   const searched = { searched: true, credits: CREDITS_TEXT_SEARCHED, idStatus };
-  if (m.work) {
+  if (m.work && (found || !doubtful || !c)) {
+    const p = byJev ? m.match_p : undefined;
     return answer(found ? "found" : "uncertain", {
-      ...searched, work: m.work, on: "text", p: byJev ? m.match_p : undefined, credits: byJev ? CREDITS_TEXT_SEARCHED : 0,
-      note: found ? "" : about ? ABOUT_THE_WORK : byJev ? CANT_TELL : NO_JEV,
+      ...searched, work: m.work, on: "text", p, credits: c ? CREDITS_TEXT_SEARCHED : 0,
+      note: found ? "" : about ? ABOUT_THE_WORK : c ? CANT_TELL : NO_JEV,
     });
+  }
+  if (doubtful) return answer("uncertain", { ...searched, work: doubtful, on: "identifier", p: same!.p, note: isAboutTheWork(text, doubtful) ? ABOUT_THE_WORK : CANT_TELL });
+  // A real work cited with the wrong authors, or under a name the record lacks: Jev picks none, but its title is printed.
+  if (m.closest && countWords(String(m.closest.display_name ?? "")) >= TITLE_WORDS && printsTitle(text, m.closest)) {
+    const closest = await compareWith(m.closest);
+    if (!closest || closest.title === "same") {
+      return answer("uncertain", {
+        ...searched, work: m.closest, on: "text", p: m.match_p, credits: closest ? CREDITS_TEXT_SEARCHED : 0,
+        note: !closest ? NO_JEV : isAboutTheWork(text, m.closest) ? ABOUT_THE_WORK : CANT_TELL,
+      });
+    }
   }
   // Nothing found, but a printed ID's work was not ruled out: it is the best candidate there is.
   const candidate = same && [works[same.best], ...works].find((w) => idStatus(w) === "uncertain");
-  if (candidate) return answer("uncertain", { ...searched, work: candidate, on: "identifier", p: candidate === works[same!.best] ? same!.p : undefined, note: CANT_TELL });
+  if (candidate) {
+    const known = !!compared.get(candidate.id);
+    return answer("uncertain", {
+      ...searched, work: candidate, on: "identifier", p: candidate === works[same!.best] ? same!.p : undefined,
+      credits: known ? CREDITS_TEXT_SEARCHED : 0, note: known ? CANT_TELL : NO_JEV,
+    });
+  }
   if (m.jev === "unknown") return answer("uncertain", { ...searched, note: "OpenAlex has works like this one, but there is too little to go on to say whether one of them is it." });
   return answer("not_found", { ...searched, note: NOT_FOUND });
 }

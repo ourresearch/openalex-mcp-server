@@ -11,7 +11,8 @@
  * The lookups and searches run on a service key of ours, never the caller's: on theirs the proxy would charge them twice.
  *
  * 200: {meta: {count, found, uncertain, not_found, error, identifier_mismatches, text_searches, cost_usd}, results: [...]}
- * in the order sent. Anything else is {error, message, reason}, free: 400 invalid_request, 413 too_large, 429
+ * in the order sent; a result is checkReferences.ts' CheckedReference: the work, how sure we are, and in `differences` which
+ * of title, authors and year the reference prints otherwise than that work has them. Anything else is {error, message, reason}, free: 400 invalid_request, 413 too_large, 429
  * insufficient_credits, and with Retry-After 503 unavailable (a secret is missing, or no reference could be checked).
  * While search is under strain the proxy answers for this Worker: 503 search_overloaded.
  */
@@ -19,7 +20,7 @@ import { checkError, checkReference, COULD_NOT_CHECK, CREDITS_TEXT_SEARCHED, spl
 import { OpenAlexClient, OpenAlexError, readCapped } from "./openalex";
 import { pool } from "./pool";
 import { accountOf, coloOf } from "./proxyCaller";
-import { jevJudge, type SameWorkJudge } from "./sameWork";
+import { jevComparer, jevJudge } from "./sameWork";
 
 export interface ReferenceCheckerEnv {
   ENVIRONMENT?: string;
@@ -121,12 +122,15 @@ function creditsRemaining(req: Request): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** A judge that gives up for good after JEV_FAILURES failures in a row; one per call, so no caller pauses another. */
-function untilJevIsDown(judge: SameWorkJudge): SameWorkJudge {
+/**
+ * Wraps the questions put to Jev so that all of them give up for good after JEV_FAILURES failures in a row, whichever failed;
+ * one per call, so no caller pauses another.
+ */
+function untilJevIsDown() {
   let failed = 0;
-  return async (...args) => {
+  return <A extends unknown[], T>(ask: (...args: A) => Promise<T | null>) => async (...args: A): Promise<T | null> => {
     if (failed >= JEV_FAILURES) return null;
-    const a = await judge(...args);
+    const a = await ask(...args);
     // An answer to a call sent before the others failed doesn't bring Jev back.
     if (failed < JEV_FAILURES) failed = a ? 0 : failed + 1;
     return a;
@@ -149,7 +153,9 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
   }
 
   const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE });
-  const judge = untilJevIsDown(jevJudge(env.TYPESAFE_API_KEY, (...args) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false }));
+  const whileUp = untilJevIsDown();
+  const jev = [env.TYPESAFE_API_KEY, (...args: Parameters<typeof fetch>) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false }] as const;
+  const [judge, compare] = [whileUp(jevJudge(...jev)), whileUp(jevComparer(...jev))];
   const failures: string[] = [];
   let credits = 0;
   const results = await pool(parsed.references, CONCURRENCY, async (ref): Promise<CheckedReference> => {
@@ -158,7 +164,7 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
       return checkError(ref, `The call ran out of time before it reached this reference. ${COULD_NOT_CHECK}`);
     }
     try {
-      const checked = await checkReference(client, ref, judge);
+      const checked = await checkReference(client, ref, judge, compare);
       credits += checked.credits;
       if (checked.result.status === "error") failures.push("incomplete");
       return checked.result;

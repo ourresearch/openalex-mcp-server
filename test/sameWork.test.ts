@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import requests1318 from "./fixtures/samework-requests-1318.json";
 import { matchFreeText } from "../src/references";
-import { jevJudge, buildRequest, resetJevPause, JEV_URL } from "../src/sameWork";
+import { jevComparer, jevJudge, buildRequest, resetJevPause, JEV_URL } from "../src/sameWork";
 import type { OpenAlexClient } from "../src/openalex";
 
 const work = (id: string, title: string, year: number, extra: Record<string, any> = {}) => ({
@@ -103,5 +103,22 @@ describe("jevJudge's options and probabilities (oxjob #3401)", () => {
     expect(calls).toBe(3);
     expect(await judgeOf({ c1: 0.9 })(ref, 2010, [sci])).toBeNull();   // the default judge's did
     expect(await jevJudge("k", (async () => answer({ c1: 0.9 })) as any, 5000, own)(ref, 2010, [sci])).not.toBeNull();
+  });
+});
+
+describe("jevComparer (oxjob #3401)", () => {
+  const record = { title: "Deep learning", authors: ["Yann LeCun"], year: 2015, venue: "Nature" };
+  const comparing = (title: any, authors: any) => jevComparer("k", (async () => new Response(JSON.stringify({ answers: { title: { probabilities: title }, authors: { probabilities: authors } } }))) as any)(ref, record);
+  it("reads different at 0.6, same at 0.7, else unclear", async () => {
+    expect(await comparing({ different: 0.6, same: 0.4 }, { same: 0.7, different: 0.3 })).toEqual({ title: "different", authors: "same" });
+    expect(await comparing({ different: 0.59, same: 0.41 }, { same: 0.69, different: 0.31 })).toEqual({ title: "unclear", authors: "unclear" });
+    expect(await comparing({ not_printed: 0.99 }, { unknown: 1 })).toEqual({ title: "unclear", authors: "unclear" });
+  });
+  it("is null when Jev fails or leaves a question out, after the retries asked for", async () => {
+    expect(await comparing({ same: 1 }, undefined)).toBeNull();
+    const down = vi.fn(async () => new Response("down", { status: 503 }));
+    resetJevPause();
+    expect(await jevComparer("k", down as any, 5000, { retries: 1, sharedPause: false })(ref, record)).toBeNull();
+    expect(down).toHaveBeenCalledTimes(2);
   });
 });

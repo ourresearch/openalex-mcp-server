@@ -33,11 +33,13 @@ export interface FreeTextMatch {
   note?: string;
   /**
    * For the reference checker, which must tell "not in OpenAlex" from "we couldn't look" (oxjob #3401); the connector
-   * drops both. True when a search failed in a way that sending it again could cure.
+   * drops this and the two below. True when a search failed in a way that sending it again could cure.
    */
   search_failed?: boolean;
   /** Jev's top answer, or that it gave none; absent when it had nothing to be asked about. */
   jev?: "picked" | "none" | "unknown" | "unavailable";
+  /** On a miss, the record that came closest. */
+  closest?: any;
 }
 
 /** primary = the citation's most title-like chunk or its main title; a later guess needs an author to agree, unless it is
@@ -320,5 +322,6 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
       : match === "uncertain" ? "Partial title match; check the author list and year before trusting it." : undefined,
     search_failed: searchFailed,
     jev: verdict,
+    ...(match === "none" ? { closest: best.w } : {}),
   };
 }

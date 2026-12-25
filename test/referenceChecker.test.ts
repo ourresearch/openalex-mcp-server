@@ -1,7 +1,7 @@
 /** The reference checker (oxjob #3401): one reference (checkReferences.ts) and POST /references/check (referenceCheckApi.ts). */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import worker from "../src/referenceChecker";
-import { isAboutTheWork, sameTitle, splitReference } from "../src/checkReferences";
+import { isAboutTheWork, resolveReference, sameTitle, splitReference } from "../src/checkReferences";
 import { handle, MAX_BODY_BYTES, type ReferenceCheckerEnv } from "../src/referenceCheckApi";
 import { ORG_ID_HEADER, USER_ID_HEADER } from "../src/proxyCaller";
 import { titleHypotheses } from "../src/text";
@@ -34,10 +34,19 @@ const truthfulJev = (state: any): Record<string, number> => {
   return hit ? { [hit.key]: 0.96, none: 0.04 } : { ...Object.fromEntries(state.candidates.map((c: any) => [c.key, 0.02])), none: 0.9 };
 };
 
-interface World { jev?: (state: any) => Record<string, number> | null; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
+/** The second question, by default: a title or an author is the same when the citation holds it, else different. */
+type Likelihoods = Record<string, number>;
+const like = (is: "same" | "different" | "not_printed" | "unknown"): Likelihoods => ({ [is]: 0.95 });
+const truthfulCompare = ({ citation, record }: any): { title: Likelihoods; authors: Likelihoods } => {
+  const has = (s: string) => citation.toLowerCase().includes(s.toLowerCase());
+  return { title: like(has(record.title) ? "same" : "different"), authors: like(record.authors.some((a: string) => has(a.split(" ").at(-1)!)) ? "same" : "different") };
+};
+
+interface World { compare?: (state: any) => ReturnType<typeof truthfulCompare> | null; jev?: (state: any) => Record<string, number> | null; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
 let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
-const jevCalls = () => calls.filter((c) => c.url === JEV_URL);
+const jevCalls = () => calls.filter((c) => c.url === JEV_URL && c.body.questions.cited_work);
+const compareCalls = () => calls.filter((c) => c.url === JEV_URL && c.body.questions.title);
 
 function stub(world: World = {}) {
   calls = [];
@@ -46,6 +55,10 @@ function stub(world: World = {}) {
     const headers = new Headers(init.headers);
     const body = init.body ? JSON.parse(init.body) : null;
     calls.push({ url, auth: headers.get("Authorization"), headers, body });
+    if (url === JEV_URL && body.questions.title) {
+      const a = (world.compare ?? truthfulCompare)(body.state);
+      return a ? json({ answers: { title: { probabilities: a.title }, authors: { probabilities: a.authors } } }) : json({}, 503);
+    }
     if (url === JEV_URL) {
       const probabilities = (world.jev ?? truthfulJev)(body.state);
       return probabilities ? json({ answers: { cited_work: { probabilities } } }) : json({}, 503);
@@ -213,7 +226,7 @@ describe("one reference", () => {
   it("answers an ID alone with its work, unsearched and free", async () => {
     const { body, cost } = await check(["10.1000/1"]);
     expect(body.results[0]).toEqual({
-      raw_reference_string: "10.1000/1", status: "found", matched_on: "identifier", match_probability: null, work_id: DEEP.id, work: DEEP_CARD,
+      raw_reference_string: "10.1000/1", status: "found", matched_on: "identifier", match_probability: null, work_id: DEEP.id, work: DEEP_CARD, differences: [],
       identifiers: [{ type: "doi", value: "10.1000/1", status: "not_compared", work_id: DEEP.id, work: DEEP_CARD }], text_searched: false,
     });
     expect(cost).toBe("0");
@@ -266,10 +279,11 @@ describe("one reference", () => {
   });
 
   it("calls an ID a match only when the reference is found", async () => {
-    stub({ jev: () => ({ c1: 0.6, none: 0.3 }) });
+    const compare = () => ({ title: like("not_printed"), authors: like("same") });
+    stub({ compare, jev: () => ({ c1: 0.6, none: 0.3 }) });
     expect((await check([`${DEEP_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "uncertain", matched_on: "identifier", identifiers: [{ status: "uncertain" }] });
     let n = 0;
-    stub({ jev: () => (n++ ? { c1: 0.6, none: 0.3 } : { c1: 0.2, none: 0.6 }) });
+    stub({ compare, jev: () => (n++ ? { c1: 0.6, none: 0.3 } : { c1: 0.2, none: 0.6 }) });
     expect((await check([`${DEEP_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "uncertain", matched_on: "text", work_id: DEEP.id, identifiers: [{ status: "uncertain" }] });
   });
 
@@ -292,7 +306,7 @@ describe("one reference", () => {
 
   it("says uncertain, not mismatch, when Jev can't tell and the search confirms no other work", async () => {
     for (const probs of <Record<string, number>[]>[{ c1: 0.3, none: 0.7 }, { c1: 0.1, none: 0.2, unknown: 0.7 }, { c1: 0.3, unknown: 0.7 }]) {
-      stub({ jev: () => probs });
+      stub({ jev: () => probs, compare: () => ({ title: like("not_printed"), authors: like("same") }) });
       const { body, cost } = await check(["LeCun, Bengio. Nature 2015;521:436. doi:10.1000/1"]);
       expect(body.results[0]).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier", match_probability: probs.c1, identifiers: [{ status: "uncertain" }] });
       expect(body.results[0].note).toContain("too little");
@@ -301,16 +315,16 @@ describe("one reference", () => {
   });
 
   it("needs a none of 0.90, or another work found and a none of 0.50, for a mismatch", async () => {
-    const one = async (jev: World["jev"], ref: string) => { stub({ jev }); const r = (await check([ref])).body.results[0]; return [r.status, r.work_id, r.identifiers[0].status]; };
+    const one = async (jev: World["jev"], ref: string, compare?: World["compare"]) => { stub({ jev, compare }); const r = (await check([ref])).body.results[0]; return [r.status, r.work_id, r.identifiers[0].status]; };
     // held to the rounded number: 0.895 is 0.90 (as 0.8951), 0.894 is not
     expect(await one(() => ({ c1: 0.1, none: 0.8951 }), `${ABSENT_TEXT} doi:10.1000/1`)).toEqual(["not_found", null, "mismatch"]);
     expect(await one(() => ({ c1: 0.1, none: 0.894 }), `${ABSENT_TEXT} doi:10.1000/1`)).toEqual(["uncertain", DEEP.id, "uncertain"]);
     const onId = (first: Record<string, number>, then: Record<string, number>): World["jev"] => (st) => (st.candidates[0].title === BLAST.display_name ? first : then);
     // a book cited with the DOI of its review: Jev is unsure of the review, and the search finds the book
     expect(await one(onId({ c1: 0.27, none: 0.73 }, { c1: 0.99, none: 0.01 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["found", DEEP.id, "mismatch"]);
-    expect(await one(onId({ c1: 0.4, none: 0.45 }, { c1: 0.99, none: 0.01 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["found", DEEP.id, "uncertain"]);
+    expect(await one(onId({ c1: 0.4, none: 0.45 }, { c1: 0.99, none: 0.01 }), `${DEEP_TEXT} doi:10.1000/2`, (st) => (st.record.title === BLAST.display_name ? { title: like("unknown"), authors: like("different") } : truthfulCompare(st)))).toEqual(["found", DEEP.id, "uncertain"]);
     // another work that is only a maybe is no evidence against the ID
-    expect(await one(onId({ c1: 0.27, none: 0.73 }, { c1: 0.6, none: 0.4 }), `${DEEP_TEXT} doi:10.1000/2`)).toEqual(["uncertain", DEEP.id, "uncertain"]);
+    expect(await one(onId({ c1: 0.27, none: 0.73 }, { c1: 0.6, none: 0.4 }), `${DEEP_TEXT} doi:10.1000/2`, () => ({ title: like("unknown"), authors: like("unknown") }))).toEqual(["uncertain", DEEP.id, "uncertain"]);
   });
 
   it("never calls two records of one work a mismatch", async () => {
@@ -379,7 +393,7 @@ describe("one reference", () => {
 
   it("puts Jev's bands on found and uncertain, for an ID and for text, on the rounded number", async () => {
     for (const [p, status, shown] of [[0.7, "found", 0.7], [0.696, "found", 0.7], [0.694, "uncertain", 0.69], [0.496, "uncertain", 0.5], [0.494, "not_found", null]] as const) {
-      stub({ jev: () => ({ c1: p, none: 0.2 }) });
+      stub({ jev: () => ({ c1: p, none: 0.2 }), compare: () => ({ title: like("not_printed"), authors: like("same") }) });
       const { body } = await check([DEEP_TEXT, `${DEEP_TEXT} doi:10.1000/1`]);
       expect([body.results[0].status, body.results[0].match_probability]).toEqual([status, shown]);
       if (shown) expect([body.results[1].status, body.results[1].match_probability]).toEqual([status, shown]);
@@ -394,7 +408,7 @@ describe("one reference", () => {
 
   it("finds a title in another script", async () => {
     const ru = work("W9", "Проблема Борсука и хроматические числа", 2001, "Andrei Raigorodskii");
-    stub({ finds: (t) => (/проблема/.test(t) ? [ru] : []) });
+    stub({ finds: (t) => (/проблема/.test(t) ? [ru] : []), compare: () => ({ title: like("same"), authors: like("same") }) });
     const { body } = await check(["Райгородский А. М. Проблема Борсука и хроматические числа // Успехи математических наук. 2001. Т. 56."]);
     expect(body.results[0]).toMatchObject({ status: "found", work_id: ru.id });
   });
@@ -410,6 +424,105 @@ describe("one reference", () => {
     expect(body.results[0]).toMatchObject({ status: "not_found", work_id: null, match_probability: null });
     expect(body.results[0].note).toMatch(/^Not found in OpenAlex/);
     expect(JSON.stringify(body)).not.toMatch(/fake|fabricat|hallucinat/i);
+  });
+});
+
+describe("the title, authors and year printed against the work's", () => {
+  const compare = (title: Parameters<typeof like>[0], authors: Parameters<typeof like>[0]): World["compare"] => () => ({ title: like(title), authors: like(authors) });
+  /** Jev's pick when it is shown a printed ID's work, then when it is shown what the search found. */
+  const inTurn = (...answers: Record<string, number>[]): World["jev"] => { let n = 0; return () => answers[Math.min(n++, answers.length - 1)]!; };
+  const one = async (ref: string, world: World = {}) => { stub(world); const { body, cost } = await check([ref]); return { ...body.results[0], cost }; };
+  const [SURE, MAYBE, NONE] = [{ c1: 0.96, none: 0.04 }, { c1: 0.6, none: 0.3 }, { c1: 0.1, none: 0.9 }];
+
+  it("asks about the reference as sent and the work's card, in the words measured", async () => {
+    const r = await one(`${DEEP_TEXT} doi:10.1000/1`);
+    expect(r).toMatchObject({ status: "found", differences: [], cost: "1" });
+    expect(compareCalls()).toHaveLength(1);
+    const { state, questions } = compareCalls()[0]!.body;
+    expect(state).toEqual({ citation: `${DEEP_TEXT} doi:10.1000/1`, record: { title: "Deep learning", authors: ["Yann LeCun"], year: 2015, venue: "Nature" } });
+    expect(Object.fromEntries(Object.entries(questions).map(([k, q]: any) => [k, Object.keys(q.criteria)]))).toEqual({ title: ["same", "different", "not_printed", "unknown"], authors: ["same", "different", "not_printed", "unknown"] });
+  });
+
+  it.each<["ID" | "text", string]>([["ID", `${DEEP_TEXT} doi:10.1000/1`], ["text", DEEP_TEXT]])("finds a work picked by %s at 0.50 when title and authors are both the same, else at 0.70", async (_by, ref) => {
+    expect((await one(ref, { jev: () => MAYBE, compare: compare("same", "same") })).status).toBe("found");
+    expect((await one(ref, { jev: () => MAYBE, compare: compare("same", "unknown") })).status).toBe("uncertain");
+    expect((await one(ref, { jev: () => MAYBE, compare: compare("not_printed", "same") })).status).toBe("uncertain");
+    expect((await one(ref, { jev: () => SURE, compare: compare("not_printed", "unknown") })).status).toBe("found");
+    expect((await one(ref, { jev: () => ({ c1: 0.45, none: 0.4 }), compare: compare("same", "same") })).status).not.toBe("found");
+  });
+
+  it("never finds a work whose title or authors are different, by text", async () => {
+    expect(await one(DEEP_TEXT, { compare: compare("different", "same") })).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "text", differences: ["title"], note: "The title printed isn't this work's title.", cost: "10" });
+    expect(await one(DEEP_TEXT, { compare: compare("same", "different") })).toMatchObject({ status: "uncertain", differences: ["authors"], note: "None of the authors printed is an author of this work." });
+  });
+
+  it("searches the text when a printed ID's work has another title, and goes back to that work when nothing is found", async () => {
+    const r = await one(`LeCun Y. Songbird migration in heat islands. Nature. 2015;521:436. doi:10.1000/1`, { jev: inTurn(SURE) });
+    expect(r).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier", match_probability: 0.96, differences: ["title"], identifiers: [{ status: "uncertain" }], text_searched: true, cost: "10" });
+    expect(r.note).toBe("The title printed isn't this work's title. The printed DOI belongs to a work by the same authors under another title, perhaps a later version of it.");
+    // so it does when the search came close to a work with the title printed, which Jev says is not the one cited
+    const close = await one(`${BLAST_TEXT} doi:10.1000/1`, { jev: inTurn(SURE, NONE), compare: (st) => ({ title: like(st.record.title === DEEP.display_name ? "different" : "same"), authors: like("same") }) });
+    expect(close).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier" });
+    // the search's own work is only a maybe: the ID's work stays the candidate
+    const maybe = await one(`${DEEP_TEXT} doi:10.1000/2`, { jev: inTurn(SURE, MAYBE), compare: (st) => ({ title: like(st.record.title === BLAST.display_name ? "different" : "unknown"), authors: like("same") }) });
+    expect(maybe).toMatchObject({ status: "uncertain", work_id: BLAST.id, matched_on: "identifier", differences: ["title", "year"] });
+  });
+
+  it("calls the ID of the same authors' other paper a mismatch once the text finds the right one", async () => {
+    const other: World["compare"] = (st) => ({ title: like(st.record.title === BLAST.display_name ? "different" : "same"), authors: like("same") });
+    // however Jev leaned when it saw the ID's work alone
+    for (const first of [SURE, { c1: 0.45, none: 0.3 }, NONE]) {
+      expect(await one(`${DEEP_TEXT} doi:10.1000/2`, { jev: inTurn(first, SURE), compare: other })).toMatchObject({ status: "found", work_id: DEEP.id, differences: [], identifiers: [{ status: "mismatch" }] });
+    }
+  });
+
+  it("takes a preprint renamed in a later version for a candidate, not a mismatch", async () => {
+    const r = await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("different", "same") });
+    expect(r).toMatchObject({ status: "uncertain", work_id: DEEP.id, differences: ["title", "year"], identifiers: [{ status: "uncertain" }] });
+    expect(r.note).toContain("The printed DOI belongs to a work by the same authors under another title, perhaps a later version of it.");
+    expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("different", "different") })).toMatchObject({ status: "not_found", differences: [], identifiers: [{ status: "mismatch" }] });
+    // nor is an ID whose work has the title printed, or couldn't be compared
+    expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("same", "different") })).toMatchObject({ identifiers: [{ status: "uncertain" }] });
+    expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: () => null })).toMatchObject({ status: "uncertain", identifiers: [{ status: "uncertain" }], note: expect.stringContaining("didn't answer"), cost: "0" });
+  });
+
+  it("gives a missed work whose whole title is printed as a candidate", async () => {
+    const wrong = "Kelp A, Coral B. Basic local alignment search tool. J Mol Biol. 1990;215(3):403-10.";
+    const world: World = { jev: () => ({ c1: 0.2, none: 0.8 }) };
+    expect(await one(wrong, world)).toMatchObject({ status: "uncertain", work_id: BLAST.id, matched_on: "text", match_probability: 0.2, differences: ["authors"], cost: "10" });
+    expect(await one(wrong, { ...world, compare: compare("different", "different") })).toMatchObject({ status: "not_found", work: null, differences: [] });
+    // too short a title, or one not printed in full
+    expect((await one("Kelp A. Deep learning. Nature. 2015;521:436.", world)).status).toBe("not_found");
+    expect((await one("Kelp A. Basic local alignment tool. J Mol Biol. 1990;215:403.", { ...world, finds: () => [BLAST], compare: compare("same", "different") })).status).toBe("not_found");
+    expect(await one(wrong, { ...world, compare: () => null })).toMatchObject({ status: "uncertain", work_id: BLAST.id, note: expect.stringContaining("didn't answer"), cost: "0" });
+  });
+
+  it("gives the connector neither the closest work nor any of the checker's own fields", async () => {
+    const client = { get: async () => ({ results: [BLAST] }) } as any;
+    const r = await resolveReference(client, BLAST_TEXT, "id", async () => ({ picked: false, best: 0, p: 0.2, none: 0.8 }));
+    expect(r).toMatchObject({ match: "none", work: null });
+    for (const k of ["closest", "jev", "search_failed"]) expect(r).not.toHaveProperty(k);
+  });
+
+  it("reports a year two or more apart, and lets it change no status", async () => {
+    const dated = (y: number) => one(`LeCun Y, Bengio Y. Deep learning. Nature. ${y};521:436-444.`);
+    expect(await dated(2012)).toMatchObject({ status: "found", differences: ["year"], note: "The year printed is 2012, this work's is 2015." });
+    expect(await dated(2016)).toMatchObject({ status: "found", differences: [] });
+    // it doesn't explain an uncertain answer by itself
+    expect((await one("LeCun Y. Deep learning. Nature. 2012;521:436.", { jev: () => MAYBE, compare: compare("same", "unknown") })).note).toMatch(/^The year printed is 2012.*too little to go on/);
+  });
+
+  it("is uncertain and free when Jev picks a work but the comparison fails", async () => {
+    for (const ref of [`${DEEP_TEXT} doi:10.1000/1`, DEEP_TEXT]) {
+      expect(await one(ref, { compare: () => null })).toMatchObject({ status: "uncertain", work_id: DEEP.id, match_probability: 0.96, differences: [], note: expect.stringContaining("didn't answer"), cost: "0" });
+    }
+  });
+
+  it("counts a failed comparison toward the three failures that end the asking", async () => {
+    stub({ compare: () => null });
+    await check(Array(20).fill(DEEP_TEXT));
+    expect(compareCalls().length).toBeLessThanOrEqual(12);
+    expect(jevCalls().length).toBeLessThan(20);
   });
 });
 

@@ -71,17 +71,44 @@ export interface JevOptions {
   sharedPause?: boolean;
 }
 
-export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS, { retries = 0, sharedPause = true }: JevOptions = {}): SameWorkJudge {
-  const ask = async (citation: string, citationYear: number | null, shown: any[]): Promise<SameWorkAnswer | null> => {
+/**
+ * One Jev request with the retries and the pause of its options: what `read` makes of the answers, or null when Jev can't
+ * answer. `read` returns null for answers it can't use, which counts as a failure.
+ */
+function jevCaller(apiKey: string, fetchImpl: typeof fetch, timeoutMs: number, { retries = 0, sharedPause = true }: JevOptions) {
+  const ask = async <T>(body: string, read: (answers: any) => T | null): Promise<T | null> => {
     try {
       const res = await fetchImpl(JEV_URL, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(buildRequest(citation, citationYear, shown)),
+        body,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      const probs: Record<string, unknown> | undefined = res.ok ? ((await res.json()) as any)?.answers?.cited_work?.probabilities : undefined;
-      if (!probs || typeof probs !== "object") throw new Error(`Jev answered ${res.status}`);
+      return res.ok ? read(((await res.json()) as any)?.answers) : null;
+    } catch {
+      return null;
+    }
+  };
+  return async <T>(request: object, read: (answers: any) => T | null): Promise<T | null> => {
+    if (sharedPause && Date.now() < pausedUntil) return null;
+    const body = JSON.stringify(request);
+    let answer: T | null = null;
+    for (let i = 0; i <= retries && !answer; i++) answer = await ask(body, read);
+    if (!answer && sharedPause) pausedUntil = Date.now() + PAUSE_MS;
+    return answer;
+  };
+}
+
+const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object";
+
+export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS, options: JevOptions = {}): SameWorkJudge {
+  const call = jevCaller(apiKey, fetchImpl, timeoutMs, options);
+  return async (citation, citationYear, works) => {
+    if (!works.length) return null;
+    const shown = works.slice(0, MAX_CANDIDATES);
+    return call(buildRequest(citation, citationYear, shown), (answers): SameWorkAnswer | null => {
+      const probs = answers?.cited_work?.probabilities;
+      if (!isObject(probs)) return null;
       let top = -1, best = 0, p = -1, picked = false;
       for (const [k, v] of Object.entries(probs)) {
         if (typeof v !== "number") continue;
@@ -92,16 +119,50 @@ export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeou
       }
       const { none, unknown } = probs;
       return { picked, best, p: Math.max(p, 0), ...(typeof none === "number" ? { none } : {}), ...(typeof unknown === "number" ? { unknown } : {}) };
-    } catch {
-      return null;
-    }
+    });
   };
-  return async (citation, citationYear, works) => {
-    if (!works.length || (sharedPause && Date.now() < pausedUntil)) return null;
-    const shown = works.slice(0, MAX_CANDIDATES);
-    let answer: SameWorkAnswer | null = null;
-    for (let i = 0; i <= retries && !answer; i++) answer = await ask(citation, citationYear, shown);
-    if (!answer && sharedPause) pausedUntil = Date.now() + PAUSE_MS;
-    return answer;
-  };
+}
+
+// ---------------------------------------------------------------------------
+// Title and authors, each on its own (the reference checker's second question)
+// ---------------------------------------------------------------------------
+
+/**
+ * cited_work weighs everything at once, so a made-up title with a real paper's authors, journal and DOI can pass for that
+ * paper. These two questions about the one work an answer names ask of the title and the authors apart. The wording and
+ * the state are the ones measured (oxjob #3401): "different" at 0.6 or more flagged 44 of 45 invented titles and 24 of 26
+ * replaced author lists, and on 669 genuine references 3 titles and 3 author lists, rightly. Change neither without
+ * re-measuring.
+ */
+const COMPARISON = {
+  title: {
+    type: "choice",
+    instructions: "`citation` is a reference-list entry written by a person. `record` is a bibliographic record. Compare titles only; ignore authors, journal, year, volume, pages and DOI, even when they agree. Is the title printed in the citation the title of this record? Spelling, punctuation, abbreviation, truncation, a missing or added subtitle, and a translation of the same title count as the same title. A title about something else, or a differently worded one that states another topic, finding or scope, is a different title.",
+    criteria: { same: "the citation prints this record's title, whole or shortened", different: "the citation prints a different title", not_printed: "the citation prints no title", unknown: "cannot tell" },
+  },
+  authors: {
+    type: "choice",
+    instructions: "`citation` is a reference-list entry written by a person. `record` is a bibliographic record. Compare people only; ignore the title, journal, year and DOI, even when they agree. Are the authors printed in the citation the authors of this record? Initials, name order, transliteration, spelling, \"et al.\", a shortened list and an editor or organization given instead of a person count as the same authors. ",
+    criteria: { same: "at least one person or organization the citation names as author is an author of this record", different: "the citation names authors and none of them is an author of this record", not_printed: "the citation names no author, or the record has none", unknown: "cannot tell" },
+  },
+};
+const DIFFERENT_P = 0.6;
+const SAME_P = 0.7;
+
+/** What Jev sees of the record; `authors` holds at most the first ten names. */
+export interface ComparedRecord { title: string | null; authors: string[]; year: number | null; venue: string | null }
+export type Likeness = "same" | "different" | "unclear";
+export interface RecordComparison { title: Likeness; authors: Likeness }
+/** Asks whether a citation's title and authors are a record's; null when Jev can't answer. */
+export type RecordComparer = (citation: string, record: ComparedRecord) => Promise<RecordComparison | null>;
+
+export function jevComparer(apiKey: string, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS, options: JevOptions = {}): RecordComparer {
+  const call = jevCaller(apiKey, fetchImpl, timeoutMs, options);
+  const likeness = (probs: Record<string, unknown>): Likeness =>
+    Number(probs.different) >= DIFFERENT_P ? "different" : Number(probs.same) >= SAME_P ? "same" : "unclear";
+  return (citation, { title, authors, year, venue }) =>
+    call({ model: JEV_MODEL, state: { citation, record: { title, authors, year, venue } }, questions: COMPARISON }, (answers) => {
+      const [t, a] = [answers?.title?.probabilities, answers?.authors?.probabilities];
+      return isObject(t) && isObject(a) ? { title: likeness(t), authors: likeness(a) } : null;
+    });
 }
