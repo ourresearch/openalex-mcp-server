@@ -226,18 +226,18 @@ describe("sameTitle", () => {
 const ids = (r: any) => r.identifiers.map((i: any) => [i.value, i.status, i.work_id]);
 
 describe("one reference", () => {
-  it("answers an ID alone with its work, unsearched and free", async () => {
+  it("answers an ID alone with its work, unsearched", async () => {
     const { body, cost } = await check(["10.1000/1"]);
     expect(body.results[0]).toEqual({
       raw_reference_string: "10.1000/1", status: "found", matched_on: "identifier", match_probability: null, work_id: DEEP.id, work: DEEP_CARD, differences: [],
       identifiers: [{ type: "doi", value: "10.1000/1", status: "not_compared", work_id: DEEP.id, work: DEEP_CARD }], text_searched: false,
     });
-    expect(cost).toBe("0");
+    expect(cost).toBe("10");
     expect(jevCalls()).toHaveLength(0);
     expect(searches()).toHaveLength(0);
   });
 
-  it("finds text by search and Jev, for 10 credits", async () => {
+  it("finds text by search and Jev", async () => {
     const { body, cost } = await check([DEEP_TEXT]);
     expect(body.results[0]).toMatchObject({ status: "found", match_probability: 0.96, matched_on: "text", work_id: DEEP.id, identifiers: [], text_searched: true });
     expect(cost).toBe("10");
@@ -250,8 +250,8 @@ describe("one reference", () => {
     expect(jevCalls()).toHaveLength(1);
     expect(jevCalls()[0]!.body.state.candidates).toHaveLength(1);
     expect(searches()).toHaveLength(0);
-    expect(cost).toBe("1");
-    expect(body.meta).toMatchObject({ text_searches: 0, cost_usd: 0.0001 });
+    expect(cost).toBe("10");
+    expect(body.meta).toMatchObject({ text_searches: 0, cost_usd: 0.001 });
   });
 
   it("returns both works when the ID belongs to another one", async () => {
@@ -297,7 +297,7 @@ describe("one reference", () => {
     expect(searches()).toHaveLength(0);
     expect(body.results[0]).toMatchObject({ status: "found", matched_on: "identifier", work_id: DEEP.id });
     expect(ids(body.results[0])).toEqual([["10.1000/2", "mismatch", BLAST.id], ["10.1000/1", "match", DEEP.id], ["1", "match", DEEP.id], ["W99", "not_found", null]]);
-    expect(cost).toBe("1");
+    expect(cost).toBe("10");
   });
 
   it("calls another printed ID a mismatch only when the picked one is sure and the titles differ", async () => {
@@ -353,18 +353,17 @@ describe("one reference", () => {
       expect(r).toMatchObject({ status: "not_found", work: null });
       expect(r.note).toMatch(/^The printed DOI \S+ isn't in OpenAlex\. Not found in OpenAlex\./);
     }
-    expect(cost).toBe("20");
+    expect(cost).toBe("40");
     expect(calls.every((c) => new URL(c.url).pathname !== "/x")).toBe(true);
   });
 
-  it("never says found when Jev can't answer, and charges nothing", async () => {
+  it("answers error, free, when Jev can't answer; an ID alone doesn't need it", async () => {
     stub({ jev: () => null });
     const { body, cost } = await check([`${DEEP_TEXT} doi:10.1000/1`, DEEP_TEXT, "10.1000/1"]);
     expect(body.results.map((r: any) => [r.status, r.work_id, r.match_probability, r.matched_on])).toEqual([
-      ["uncertain", DEEP.id, null, "identifier"], ["uncertain", DEEP.id, null, "text"], ["found", DEEP.id, null, "identifier"]]);
-    expect(body.results[0].identifiers[0].status).toBe("not_compared");
-    expect(cost).toBe("0");
-    expect(body.meta.cost_usd).toBe(0);
+      ["error", null, null, null], ["error", null, null, null], ["found", DEEP.id, null, "identifier"]]);
+    expect(cost).toBe("10");
+    expect(body.meta.cost_usd).toBe(0.001);
   });
 
   it("answers error, free, when a miss rests on a search that failed or a Jev that didn't answer", async () => {
@@ -373,7 +372,7 @@ describe("one reference", () => {
     const failed = await check([ABSENT_TEXT, `${ABSENT_TEXT} doi:10.1000/1`, "10.1000/1"]);
     expect(failed.body.results.map((r: any) => r.status)).toEqual(["error", "error", "found"]);
     expect(failed.body.results[0]).toMatchObject({ work: null, identifiers: [], text_searched: false });
-    expect(failed.cost).toBe("0");
+    expect(failed.cost).toBe("10");
     // the search finds a work that the title score alone rejects
     const near = "Kim A. Deep learning of kelp forest canopies under warming seas. Ecology. 2019;1:2.";
     stub({ jev: () => null, finds: () => [DEEP] });
@@ -434,12 +433,14 @@ describe("the title, authors and year printed against the work's", () => {
   const compare = (title: Parameters<typeof like>[0], authors: Parameters<typeof like>[0]): World["compare"] => () => ({ title: like(title), authors: like(authors) });
   /** Jev's pick when it is shown a printed ID's work, then when it is shown what the search found. */
   const inTurn = (...answers: Record<string, number>[]): World["jev"] => { let n = 0; return () => answers[Math.min(n++, answers.length - 1)]!; };
+  /** The same call with an ID alone beside the reference, so that an error is not the whole call's 503. */
+  const besideAnId = async (ref: string, world: World) => { stub(world); const { body, cost } = await check([ref, "10.1000/1"]); return [body.results[0].status, cost]; };
   const one = async (ref: string, world: World = {}) => { stub(world); const { body, cost } = await check([ref]); return { ...body.results[0], cost }; };
   const [SURE, MAYBE, NONE] = [{ c1: 0.96, none: 0.04 }, { c1: 0.6, none: 0.3 }, { c1: 0.1, none: 0.9 }];
 
   it("asks about the reference as sent and the work's card, in the words measured", async () => {
     const r = await one(`${DEEP_TEXT} doi:10.1000/1`);
-    expect(r).toMatchObject({ status: "found", differences: [], cost: "1" });
+    expect(r).toMatchObject({ status: "found", differences: [], cost: "10" });
     expect(compareCalls()).toHaveLength(1);
     const { state, questions } = compareCalls()[0]!.body;
     expect(state).toEqual({ citation: `${DEEP_TEXT} doi:10.1000/1`, record: { title: "Deep learning", authors: ["Yann LeCun"], year: 2015, venue: "Nature" } });
@@ -484,9 +485,9 @@ describe("the title, authors and year printed against the work's", () => {
     expect(r).toMatchObject({ status: "uncertain", work_id: DEEP.id, differences: ["title", "year"], identifiers: [{ status: "uncertain" }] });
     expect(r.note).toContain("The printed DOI belongs to a work by the same authors under another title: a retitled version of this one, or not the work described.");
     expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("different", "different") })).toMatchObject({ status: "not_found", differences: [], identifiers: [{ status: "mismatch" }] });
-    // nor is an ID whose work has the title printed, or couldn't be compared
+    // nor is an ID whose work has the title printed; one that couldn't be compared leaves the reference unchecked
     expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("same", "different") })).toMatchObject({ identifiers: [{ status: "uncertain" }] });
-    expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: () => null })).toMatchObject({ status: "uncertain", identifiers: [{ status: "uncertain" }], note: expect.stringContaining("didn't answer"), cost: "0" });
+    expect(await besideAnId(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: () => null })).toEqual(["error", "10"]);
   });
 
   it("gives a missed work whose whole title is printed as a candidate", async () => {
@@ -497,7 +498,7 @@ describe("the title, authors and year printed against the work's", () => {
     // too short a title, or one not printed in full
     expect((await one("Kelp A. Deep learning. Nature. 2015;521:436.", world)).status).toBe("not_found");
     expect((await one("Kelp A. Basic local alignment tool. J Mol Biol. 1990;215:403.", { ...world, finds: () => [BLAST], compare: compare("same", "different") })).status).toBe("not_found");
-    expect(await one(wrong, { ...world, compare: () => null })).toMatchObject({ status: "uncertain", work_id: BLAST.id, note: expect.stringContaining("didn't answer"), cost: "0" });
+    expect(await besideAnId(wrong, { ...world, compare: () => null })).toEqual(["error", "10"]);
   });
 
   it("gives the connector neither the closest work nor any of the checker's own fields", async () => {
@@ -515,9 +516,18 @@ describe("the title, authors and year printed against the work's", () => {
     expect((await one("LeCun Y. Deep learning. Nature. 2012;521:436.", { jev: () => MAYBE, compare: compare("same", "unknown") })).note).toMatch(/^The year printed is 2012.*too little to go on/);
   });
 
-  it("is uncertain and free when Jev picks a work but the comparison fails", async () => {
+  it("is an error, free, when Jev picks a work but the comparison fails", async () => {
     for (const ref of [`${DEEP_TEXT} doi:10.1000/1`, DEEP_TEXT]) {
-      expect(await one(ref, { compare: () => null })).toMatchObject({ status: "uncertain", work_id: DEEP.id, match_probability: 0.96, differences: [], note: expect.stringContaining("didn't answer"), cost: "0" });
+      expect(await besideAnId(ref, { compare: () => null })).toEqual(["error", "10"]);
+    }
+  });
+
+  it("is an error, free, when the comparison that fails is another printed ID's, not the picked work's", async () => {
+    const notBlast = (st: any) => (/alignment/i.test(st.record.title) ? null : truthfulCompare(st));
+    // found by its text, beside the DOI of another paper; then found by one printed ID, beside another
+    for (const ref of [`${DEEP_TEXT} doi:10.1000/2`, `${DEEP_TEXT} doi:10.1000/1 doi:10.1000/2`]) {
+      expect(await besideAnId(ref, { compare: notBlast })).toEqual(["error", "10"]);
+      expect(await besideAnId(ref, {})).toEqual(["found", "20"]);
     }
   });
 
@@ -572,13 +582,22 @@ describe("a review of the work, or a notice about it", () => {
 });
 
 describe("POST /references/check", () => {
-  it("keeps the order sent, counts each status and charges 10 credits a text searched", async () => {
+  it("keeps the order sent, counts each status and charges 10 credits a reference", async () => {
     const refs = [ABSENT_TEXT, "10.1000/2", DEEP_TEXT, `${DEEP_TEXT} doi:10.1000/2`, BLAST_TEXT, "10.1000/1", `${BLAST_TEXT} doi:10.1000/2`];
     const { body, cost } = await check(refs);
     expect(body.results.map((r: any) => r.raw_reference_string)).toEqual(refs);
     expect(body.results.map((r: any) => r.status)).toEqual(["not_found", "found", "found", "found", "found", "found", "found"]);
-    expect(body.meta).toEqual({ count: 7, found: 6, uncertain: 0, not_found: 1, error: 0, identifier_mismatches: 1, text_searches: 4, cost_usd: 0.0041 });
-    expect(cost).toBe("41");
+    expect(body.meta).toEqual({ count: 7, found: 6, uncertain: 0, not_found: 1, error: 0, identifier_mismatches: 1, text_searches: 4, cost_usd: 0.007 });
+    expect(cost).toBe("70");
+  });
+
+  it("costs 10 credits a reference whatever it prints and whatever the answer, and nothing for an error", async () => {
+    stub({ searchFails: (t) => /alignment/.test(t) });
+    const { res, body, cost } = await check(["10.1000/1", "10.9999/nope", `${DEEP_TEXT} doi:10.1000/1`, DEEP_TEXT, ABSENT_TEXT, BLAST_TEXT]);
+    expect(body.results.map((r: any) => r.status)).toEqual(["found", "not_found", "found", "found", "not_found", "error"]);
+    expect([res.status, cost]).toEqual([200, "50"]);
+    expect(Number(cost)).toBe(10 * (body.meta.count - body.meta.error));
+    expect(body.meta.cost_usd).toBe(0.005);
   });
 
   it("lets one reference error, free, while the rest stand", async () => {
@@ -587,7 +606,7 @@ describe("POST /references/check", () => {
     expect(res.status).toBe(200);
     expect(body.results.map((r: any) => r.status)).toEqual(["found", "error", "found"]);
     expect(body.meta).toMatchObject({ error: 1, text_searches: 1 });
-    expect(cost).toBe("10");
+    expect(cost).toBe("20");
     expect(JSON.stringify(body)).not.toMatch(/secret/);
   });
 
@@ -614,13 +633,14 @@ describe("POST /references/check", () => {
     expect(body.meta.count).toBe(100);
   });
 
-  it("refuses, before any work, a list that could cost more than the caller has left", async () => {
+  it("refuses, before any work, a list that costs more than the caller has left", async () => {
     const refs = [DEEP_TEXT, BLAST_TEXT, "10.1000/1"];
-    const poor = await check(refs, { "X-Credits-Remaining": "19" });
+    const poor = await check(refs, { "X-Credits-Remaining": "29" });
     expect([poor.res.status, poor.cost, poor.res.headers.get("Retry-After"), poor.body.reason]).toEqual([429, "0", null, "insufficient_credits"]);
+    expect(poor.body.message).toContain("This list costs 30 credits and you have 29 left.");
+    expect((await check(["10.1000/1"], { "X-Credits-Remaining": "9" })).res.status).toBe(429);
     expect(calls).toHaveLength(0);
-    expect((await check(["10.1000/1"], { "X-Credits-Remaining": "0" })).res.status).toBe(200);
-    expect((await check(refs, { "X-Credits-Remaining": "20" })).res.status).toBe(200);
+    expect((await check(refs, { "X-Credits-Remaining": "30" })).res.status).toBe(200);
   });
 
   it("runs on the service key, never the caller's, and answers 503 until both secrets are set", async () => {
@@ -640,7 +660,7 @@ describe("POST /references/check", () => {
     expect(jevCalls()).toHaveLength(2);
     stub({ jev: (s) => (/LeCun/.test(s.citation) ? null : truthfulJev(s)) });
     const { body } = await check([DEEP_TEXT, BLAST_TEXT]);
-    expect(body.results.map((r: any) => r.status)).toEqual(["uncertain", "found"]);
+    expect(body.results.map((r: any) => r.status)).toEqual(["error", "found"]);
     expect(jevCalls()).toHaveLength(3);
     expect((await check([BLAST_TEXT])).body.results[0].status).toBe("found");
   });
@@ -651,6 +671,10 @@ describe("POST /references/check", () => {
     // each failure is two tries, and up to three more references were already waiting on Jev
     expect(jevCalls().length).toBeGreaterThanOrEqual(6);
     expect(jevCalls().length).toBeLessThanOrEqual(12);
+    // nor does it search for the rest, which would end in an error whatever turned up; an ID alone needs no Jev
+    const down = await check([...Array(20).fill(DEEP_TEXT), "10.1000/1"]);
+    expect(searches().length).toBeLessThan(20);
+    expect(down.body.meta).toMatchObject({ error: 20, found: 1 });
     let n = 0;
     stub({ jev: (st) => (n++ % 4 < 2 ? null : truthfulJev(st)) });   // one failure, then answers: never three in a row
     const { body } = await check(Array(12).fill(DEEP_TEXT));
@@ -662,7 +686,7 @@ describe("POST /references/check", () => {
     let n = 0;
     stub({ onLookup: () => { if (++n === 4) vi.setSystemTime(Date.now() + 45_000); } });
     const { res, body, cost } = await check(Array(10).fill("10.1000/1"));
-    expect([res.status, cost]).toEqual([200, "0"]);
+    expect([res.status, cost]).toEqual([200, String(10 * body.meta.found)]);
     expect(body.meta.error).toBeGreaterThanOrEqual(3);
     expect(body.meta.found + body.meta.error).toBe(10);
     expect(body.meta.found).toBeGreaterThanOrEqual(4);

@@ -6,8 +6,8 @@
  *   POST /references/check   {"references": ["Piwowar H, et al. The state of OA. PeerJ 2018;6:e4375.", ...]}
  *
  * This Worker has no public route: only the API proxy reaches it, over a service binding. The proxy checks the caller's
- * key, says in X-Credits-Remaining what they have left, and charges the X-Credits-Cost this returns: per reference, 10
- * when its text was searched, 1 when its printed ID was only compared with its text, 0 for an ID alone or an error.
+ * key, says in X-Credits-Remaining what they have left, and charges the X-Credits-Cost this returns: 10
+ * credits a reference, whatever it prints and whatever the answer, and nothing for one answered `error`.
  * The lookups and searches run on a service key of ours, never the caller's: on theirs the proxy would charge them twice.
  *
  * 200: {meta: {count, found, uncertain, not_found, error, identifier_mismatches, text_searches, cost_usd}, results: [...]}
@@ -16,7 +16,7 @@
  * insufficient_credits, and with Retry-After 503 unavailable (a secret is missing, or no reference could be checked).
  * While search is under strain the proxy answers for this Worker: 503 search_overloaded.
  */
-import { checkError, checkReference, COULD_NOT_CHECK, CREDITS_TEXT_SEARCHED, splitReference, type CheckedReference, type CheckStatus } from "./checkReferences";
+import { checkError, checkReference, COULD_NOT_CHECK, CREDITS_PER_REFERENCE, splitReference, type CheckedReference, type CheckStatus } from "./checkReferences";
 import { OpenAlexClient, OpenAlexError, readCapped } from "./openalex";
 import { pool } from "./pool";
 import { accountOf, coloOf } from "./proxyCaller";
@@ -133,13 +133,15 @@ function creditsRemaining(req: Request): number | null {
  */
 function untilJevIsDown() {
   let failed = 0;
-  return <A extends unknown[], T>(ask: (...args: A) => Promise<T | null>) => async (...args: A): Promise<T | null> => {
-    if (failed >= JEV_FAILURES) return null;
+  const jevIsDown = () => failed >= JEV_FAILURES;
+  const whileUp = <A extends unknown[], T>(ask: (...args: A) => Promise<T | null>) => async (...args: A): Promise<T | null> => {
+    if (jevIsDown()) return null;
     const a = await ask(...args);
     // An answer to a call sent before the others failed doesn't bring Jev back.
-    if (failed < JEV_FAILURES) failed = a ? 0 : failed + 1;
+    if (!jevIsDown()) failed = a ? 0 : failed + 1;
     return a;
   };
+  return { whileUp, jevIsDown };
 }
 
 async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> {
@@ -150,30 +152,33 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
     return { ...refuse(503, "unavailable", "Service unavailable", "The reference checker isn't configured. Nothing was charged."), retryAfter: RETRY_AFTER_SECONDS };
   }
 
-  // The most this list can cost: a reference with an ID and text is searched only when the two don't clearly agree.
+  // What the list costs unless some references end in an error, which are free.
   const remaining = creditsRemaining(req);
-  const most = CREDITS_TEXT_SEARCHED * parsed.references.filter((r) => splitReference(r).text).length;
-  if (remaining !== null && most > remaining) {
-    return refuse(429, "insufficient_credits", "Insufficient credits", `This list can cost up to ${most} credits and you have ${remaining} left. Nothing was checked or charged. Send fewer references, or see https://openalex.org/pricing.`);
+  const cost = CREDITS_PER_REFERENCE * parsed.references.length;
+  if (remaining !== null && cost > remaining) {
+    return refuse(429, "insufficient_credits", "Insufficient credits", `This list costs ${cost} credits and you have ${remaining} left. Nothing was checked or charged. Send fewer references, or see https://openalex.org/pricing.`);
   }
 
   // Private: titles and DOIs from people's unpublished drafts stay out of the API's request logs.
   const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE, rateRetries: RATE_RETRIES, privateRequests: true });
-  const whileUp = untilJevIsDown();
+  const { whileUp, jevIsDown } = untilJevIsDown();
   const jev = [env.TYPESAFE_API_KEY, (...args: Parameters<typeof fetch>) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false }] as const;
   const [judge, compare] = [whileUp(jevJudge(...jev)), whileUp(jevComparer(...jev))];
   const failures: string[] = [];
-  let credits = 0;
   const results = await pool(parsed.references, CONCURRENCY, async (ref): Promise<CheckedReference> => {
     if (Date.now() >= deadline) {
       failures.push("deadline");
       return checkError(ref, `The call ran out of time before it reached this reference. ${COULD_NOT_CHECK}`);
     }
+    // Its searches would be for nothing. An ID alone needs no Jev.
+    if (jevIsDown() && splitReference(ref).text) {
+      failures.push("jev down");
+      return checkError(ref);
+    }
     try {
       const checked = await checkReference(client, ref, judge, compare);
-      credits += checked.credits;
-      if (checked.result.status === "error") failures.push("incomplete");
-      return checked.result;
+      if (checked.status === "error") failures.push("incomplete");
+      return checked;
     } catch (e: any) {
       // The error's own text stays out: it speaks of our service key.
       failures.push(e instanceof OpenAlexError ? `openalex ${e.status}` : String(e?.name ?? "Error"));
@@ -181,6 +186,7 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
     }
   });
   const count = (s: CheckStatus) => results.filter((r) => r.status === s).length;
+  const credits = CREDITS_PER_REFERENCE * (results.length - count("error"));
   const meta = {
     count: results.length, found: count("found"), uncertain: count("uncertain"), not_found: count("not_found"), error: count("error"),
     identifier_mismatches: results.flatMap((r) => r.identifiers).filter((i) => i.status === "mismatch").length,
