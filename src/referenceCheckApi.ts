@@ -12,8 +12,8 @@
  *
  * 200: {meta: {count, found, uncertain, not_found, error, identifier_mismatches, text_searches, cost_usd}, results: [...]}
  * in the order sent. Anything else is {error, message, reason}, free: 400 invalid_request, 413 too_large, 429
- * insufficient_credits, and with Retry-After 503 search_overloaded (search is under strain) or unavailable (a secret is
- * missing, or no reference could be checked).
+ * insufficient_credits, and with Retry-After 503 unavailable (a secret is missing, or no reference could be checked).
+ * While search is under strain the proxy answers for this Worker: 503 search_overloaded.
  */
 import { checkError, checkReference, COULD_NOT_CHECK, CREDITS_TEXT_SEARCHED, splitReference, type CheckedReference, type CheckStatus } from "./checkReferences";
 import { OpenAlexClient, OpenAlexError, readCapped } from "./openalex";
@@ -28,8 +28,6 @@ export interface ReferenceCheckerEnv {
   OPENALEX_SERVICE_KEY?: string;
   /** Secret: Jev. */
   TYPESAFE_API_KEY?: string;
-  /** Secret: reads the API proxy's GET /search-health. */
-  SEARCH_HEALTH_KEY?: string;
 }
 
 export const MAX_REFERENCES = 100;
@@ -51,35 +49,9 @@ const JEV_FAILURES = 3;
 /** References not started this long after the call began are answered `error`; the ones running finish. */
 const DEADLINE_MS = 45_000;
 
-const HEALTH_FRESH_MS = 15_000;
-/** How long a last-known bad state still counts when search health can't be read. */
-const HEALTH_STALE_MS = 5 * 60_000;
-/** ORANGE and RED last at least five minutes (openalex-api-proxy src/searchHealth.ts). */
-const OVERLOADED_RETRY_SECONDS = 300;
-const UNAVAILABLE_RETRY_SECONDS = 30;
+const RETRY_AFTER_SECONDS = 30;
 
-let lastHealth: { state: string; at: number } | null = null;
-export function resetSearchHealth() { lastHealth = null; }
-
-/** The API's search health (GREEN, YELLOW, ORANGE or RED), read at most every 15 s per isolate; "unknown" when it can't be. */
-async function searchHealth(env: ReferenceCheckerEnv): Promise<string> {
-  const age = lastHealth ? Date.now() - lastHealth.at : Infinity;
-  if (lastHealth && age < HEALTH_FRESH_MS) return lastHealth.state;
-  try {
-    const res = await fetch(`${env.OPENALEX_API_BASE.replace(/\/+$/, "")}/search-health`, {
-      headers: { "X-Health-Key": env.SEARCH_HEALTH_KEY! },
-      signal: AbortSignal.timeout(2000),
-    });
-    const state = res.ok ? ((await res.json()) as any)?.state : undefined;
-    if (typeof state !== "string") throw new Error(`search health answered ${res.status}`);
-    lastHealth = { state, at: Date.now() };
-    return state;
-  } catch {
-    return lastHealth && age < HEALTH_STALE_MS ? lastHealth.state : "unknown";
-  }
-}
-
-type Reason = "invalid_request" | "too_large" | "insufficient_credits" | "search_overloaded" | "unavailable";
+type Reason = "invalid_request" | "too_large" | "insufficient_credits" | "unavailable";
 const refuse = (status: number, reason: Reason, error: string, message: string): Outcome => ({ status, body: { error, message, reason } });
 const invalid = (message: string, status = 400) => refuse(status, "invalid_request", "Invalid request", message);
 
@@ -112,7 +84,6 @@ interface Outcome {
   credits?: number;
   retryAfter?: number;
   /** For the log line only. */
-  health?: string;
   failures?: string[];
 }
 
@@ -137,7 +108,7 @@ export async function handle(req: Request, env: ReferenceCheckerEnv, log?: (line
       log?.(JSON.stringify({
         event: "reference_check", v: 1, status: out?.status ?? 500, ms: Date.now() - started, colo: coloOf(req),
         error: out?.body.reason ?? null, user_id: userId, org_id: orgId, ...out?.body.meta,
-        credits: out?.credits ?? 0, search_health: out?.health ?? null, failures: out?.failures ?? [],
+        credits: out?.credits ?? 0, failures: out?.failures ?? [],
       }));
     } catch { /* the line never breaks a reply */ }
   }
@@ -166,8 +137,8 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
   const deadline = Date.now() + DEADLINE_MS;
   const parsed = await parseRequest(req);
   if ("status" in parsed) return parsed;
-  if (!env.OPENALEX_SERVICE_KEY || !env.TYPESAFE_API_KEY || !env.SEARCH_HEALTH_KEY) {
-    return { ...refuse(503, "unavailable", "Service unavailable", "The reference checker isn't configured. Nothing was charged."), retryAfter: UNAVAILABLE_RETRY_SECONDS };
+  if (!env.OPENALEX_SERVICE_KEY || !env.TYPESAFE_API_KEY) {
+    return { ...refuse(503, "unavailable", "Service unavailable", "The reference checker isn't configured. Nothing was charged."), retryAfter: RETRY_AFTER_SECONDS };
   }
 
   // The most this list can cost: a reference with an ID and text is searched only when the two don't clearly agree.
@@ -175,11 +146,6 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
   const most = CREDITS_TEXT_SEARCHED * parsed.references.filter((r) => splitReference(r).text).length;
   if (remaining !== null && most > remaining) {
     return refuse(429, "insufficient_credits", "Insufficient credits", `This list can cost up to ${most} credits and you have ${remaining} left. Nothing was checked or charged. Send fewer references, or see https://openalex.org/pricing.`);
-  }
-
-  const health = await searchHealth(env);
-  if (health === "ORANGE" || health === "RED") {
-    return { ...refuse(503, "search_overloaded", "Service unavailable", "OpenAlex search is under heavy load, so references can't be checked right now. Nothing was charged. Try again in a few minutes."), health, retryAfter: OVERLOADED_RETRY_SECONDS };
   }
 
   const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE });
@@ -210,7 +176,7 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
     cost_usd: Number((credits * USD_PER_CREDIT).toFixed(4)),
   };
   if (meta.error === meta.count) {
-    return { ...refuse(503, "unavailable", "Service unavailable", "None of the references could be checked. Nothing was charged. Try again in a moment."), health, failures, retryAfter: UNAVAILABLE_RETRY_SECONDS };
+    return { ...refuse(503, "unavailable", "Service unavailable", "None of the references could be checked. Nothing was charged. Try again in a moment."), failures, retryAfter: RETRY_AFTER_SECONDS };
   }
-  return { status: 200, body: { meta, results }, credits, health, failures };
+  return { status: 200, body: { meta, results }, credits, failures };
 }

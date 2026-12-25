@@ -2,12 +2,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import worker from "../src/referenceChecker";
 import { isAboutTheWork, sameTitle, splitReference } from "../src/checkReferences";
-import { handle, resetSearchHealth, MAX_BODY_BYTES, type ReferenceCheckerEnv } from "../src/referenceCheckApi";
+import { handle, MAX_BODY_BYTES, type ReferenceCheckerEnv } from "../src/referenceCheckApi";
 import { ORG_ID_HEADER, USER_ID_HEADER } from "../src/proxyCaller";
 import { titleHypotheses } from "../src/text";
 import { JEV_URL, resetJevPause } from "../src/sameWork";
 
-const ENV: ReferenceCheckerEnv = { OPENALEX_API_BASE: "https://api.openalex.org", OPENALEX_SERVICE_KEY: "service-secret", TYPESAFE_API_KEY: "jev-secret", SEARCH_HEALTH_KEY: "health-secret" };
+const ENV: ReferenceCheckerEnv = { OPENALEX_API_BASE: "https://api.openalex.org", OPENALEX_SERVICE_KEY: "service-secret", TYPESAFE_API_KEY: "jev-secret" };
 
 const work = (id: string, title: string, year: number, author: string, extra: Record<string, any> = {}) => ({
   id: `https://openalex.org/${id}`, doi: `https://doi.org/10.1000/${id.toLowerCase()}`, display_name: title, publication_year: year, type: "article",
@@ -34,7 +34,7 @@ const truthfulJev = (state: any): Record<string, number> => {
   return hit ? { [hit.key]: 0.96, none: 0.04 } : { ...Object.fromEntries(state.candidates.map((c: any) => [c.key, 0.02])), none: 0.9 };
 };
 
-interface World { jev?: (state: any) => Record<string, number> | null; health?: () => Response; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
+interface World { jev?: (state: any) => Record<string, number> | null; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
 let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
 const jevCalls = () => calls.filter((c) => c.url === JEV_URL);
@@ -50,7 +50,6 @@ function stub(world: World = {}) {
       const probabilities = (world.jev ?? truthfulJev)(body.state);
       return probabilities ? json({ answers: { cited_work: { probabilities } } }) : json({}, 503);
     }
-    if (url.endsWith("/search-health")) return world.health?.() ?? json({ state: "GREEN" });
     if (world.really?.(url)) return json(world.record ?? DEEP);
     const byId = url.match(/\/works\/(?:https:\/\/doi\.org\/10\.1000\/|pmid:|pmcid:|https:\/\/doi\.org\/10\.48550\/arxiv\.1706\.0000)?W?(\d+)\?/i);
     if (byId) world.onLookup?.();
@@ -62,7 +61,7 @@ function stub(world: World = {}) {
     return json({ meta: {}, results: WORKS.filter((w) => title.startsWith(w.display_name.toLowerCase())) });
   }));
 }
-beforeEach(() => { resetJevPause(); resetSearchHealth(); stub(); });
+beforeEach(() => { resetJevPause(); stub(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const post = (body: any, headers: Record<string, string> = {}) => new Request("https://api.openalex.org/references/check", {
@@ -481,41 +480,11 @@ describe("POST /references/check", () => {
     expect((await check(refs, { "X-Credits-Remaining": "20" })).res.status).toBe(200);
   });
 
-  it("answers 503 with Retry-After on ORANGE or RED search health, and works on GREEN, YELLOW or when it can't tell", async () => {
-    for (const state of ["ORANGE", "RED"]) {
-      resetSearchHealth();
-      stub({ health: () => json({ state }) });
-      const { res, body, cost } = await check([DEEP_TEXT]);
-      expect([res.status, res.headers.get("Retry-After"), cost, body.reason]).toEqual([503, "300", "0", "search_overloaded"]);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]!.headers.get("X-Health-Key")).toBe("health-secret");
-      expect(calls[0]!.url).not.toContain("secret");
-    }
-    for (const health of [() => json({ state: "YELLOW" }), () => json({}, 500)]) {
-      resetSearchHealth();
-      stub({ health });
-      expect((await check([DEEP_TEXT])).res.status).toBe(200);
-    }
-  });
-
-  it("reads search health at most every 15 s, and holds a bad state for 5 minutes when it can't be read", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    stub({ health: () => json({ state: "RED" }) });
-    await check(["10.1000/1"]);
-    await check(["10.1000/1"]);
-    expect(calls).toHaveLength(1);
-    stub({ health: () => json({}, 500) });
-    vi.setSystemTime(Date.now() + 60_000);
-    expect((await check(["10.1000/1"])).res.status).toBe(503);
-    vi.setSystemTime(Date.now() + 5 * 60_000);
-    expect((await check(["10.1000/1"])).res.status).toBe(200);
-  });
-
-  it("runs on the service key, never the caller's, and answers 503 until every secret is set", async () => {
+  it("runs on the service key, never the caller's, and answers 503 until both secrets are set", async () => {
     await check([DEEP_TEXT, "10.1000/1"]);
     for (const c of calls.filter((c) => c.url.includes("/works"))) expect(c.auth).toBe("Bearer service-secret");
     expect(JSON.stringify(calls.map((c) => [c.url, [...c.headers], c.body]))).not.toContain("caller-secret");
-    for (const k of ["OPENALEX_SERVICE_KEY", "TYPESAFE_API_KEY", "SEARCH_HEALTH_KEY"]) {
+    for (const k of ["OPENALEX_SERVICE_KEY", "TYPESAFE_API_KEY"]) {
       const res = await handle(post({ references: [DEEP_TEXT] }), { ...ENV, [k]: undefined });
       expect([res.status, res.headers.get("Retry-After"), ((await res.json()) as any).reason]).toEqual([503, "30", "unavailable"]);
     }
@@ -595,7 +564,7 @@ describe("POST /references/check", () => {
     log.mockRestore();
     expect(lines).toHaveLength(2);
     for (const l of lines) expect(l).not.toMatch(/secret|Bearer|LeCun|Altschul/);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ event: "reference_check", v: 1, status: 200, user_id: "user-abc", org_id: "org-xyz", count: 2, found: 1, credits: 10, search_health: "GREEN", failures: ["openalex 403"] });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ event: "reference_check", v: 1, status: 200, user_id: "user-abc", org_id: "org-xyz", count: 2, found: 1, credits: 10, failures: ["openalex 403"] });
     expect(JSON.parse(lines[1]!)).toMatchObject({ status: 400, credits: 0, error: "invalid_request" });
   });
 });
