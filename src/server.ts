@@ -551,7 +551,7 @@ export function createServer(ctx: ServerContext): McpServer {
         "Check up to 25 references against OpenAlex in one call and report what each one matched. " +
         "Each item may be a DOI, PMID, OpenAlex ID, or a free-text citation (e.g. \"Piwowar et al. (2018) The state of OA. PeerJ\"). " +
         "IDs are looked up exactly; free-text citations are matched on title with a confidence rating (exact, likely, uncertain, none) and match_p, the probability that the matched work is the one cited. " +
-        "Use it to verify a bibliography, detect fabricated or garbled citations, fill in missing DOIs, or turn a reading list into OpenAlex IDs.",
+        "Use it to verify a bibliography, look for made-up or garbled citations (a miss means only that OpenAlex doesn't have the work), fill in missing DOIs, or turn a reading list into OpenAlex IDs.",
       inputSchema: {
         references: z.array(z.string().min(3).max(600)).min(1).max(25).describe("Citations to resolve, one per item."),
         author_id: z.string().max(300).optional().describe("Profile curation: an author ID (A…). Each matched work then reports on_profile (already attributed to that author) and authorship_match (the byline to attach, with raw_author_name for submit_curations add_work), so a CV or publication list can be reconciled against the profile."),
