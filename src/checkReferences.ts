@@ -417,7 +417,7 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
       ...identifiers.filter((i) => i.status === "not_found").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} isn't in OpenAlex.`),
       ...identifiers.filter((i) => i.status === "mismatch").map((i) => `The printed ${ID_LABEL[i.type]} ${i.value} belongs to a different work.`),
       ...different.map((d) => DIFFERENCE_NOTES[d]),
-      ...identifiers.filter(retitled).map((i) => `The printed ${ID_LABEL[i.type]} belongs to a work by the same authors under another title, perhaps a later version of it.`),
+      ...identifiers.filter(retitled).map((i) => `The printed ${ID_LABEL[i.type]} belongs to a work by the same authors under another title: a retitled version of this one, or not the work described.`),
       explained ? "" : a.note ?? "",
     ];
     const note = notes.filter(Boolean).join(" ");

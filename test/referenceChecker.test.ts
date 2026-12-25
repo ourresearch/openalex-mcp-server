@@ -459,7 +459,7 @@ describe("the title, authors and year printed against the work's", () => {
   it("searches the text when a printed ID's work has another title, and goes back to that work when nothing is found", async () => {
     const r = await one(`LeCun Y. Songbird migration in heat islands. Nature. 2015;521:436. doi:10.1000/1`, { jev: inTurn(SURE) });
     expect(r).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier", match_probability: 0.96, differences: ["title"], identifiers: [{ status: "uncertain" }], text_searched: true, cost: "10" });
-    expect(r.note).toBe("The title printed isn't this work's title. The printed DOI belongs to a work by the same authors under another title, perhaps a later version of it.");
+    expect(r.note).toBe("The title printed isn't this work's title. The printed DOI belongs to a work by the same authors under another title: a retitled version of this one, or not the work described.");
     // so it does when the search came close to a work with the title printed, which Jev says is not the one cited
     const close = await one(`${BLAST_TEXT} doi:10.1000/1`, { jev: inTurn(SURE, NONE), compare: (st) => ({ title: like(st.record.title === DEEP.display_name ? "different" : "same"), authors: like("same") }) });
     expect(close).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "identifier" });
@@ -479,7 +479,7 @@ describe("the title, authors and year printed against the work's", () => {
   it("takes a preprint renamed in a later version for a candidate, not a mismatch", async () => {
     const r = await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("different", "same") });
     expect(r).toMatchObject({ status: "uncertain", work_id: DEEP.id, differences: ["title", "year"], identifiers: [{ status: "uncertain" }] });
-    expect(r.note).toContain("The printed DOI belongs to a work by the same authors under another title, perhaps a later version of it.");
+    expect(r.note).toContain("The printed DOI belongs to a work by the same authors under another title: a retitled version of this one, or not the work described.");
     expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("different", "different") })).toMatchObject({ status: "not_found", differences: [], identifiers: [{ status: "mismatch" }] });
     // nor is an ID whose work has the title printed, or couldn't be compared
     expect(await one(`${ABSENT_TEXT} doi:10.1000/1`, { jev: () => NONE, compare: compare("same", "different") })).toMatchObject({ identifiers: [{ status: "uncertain" }] });

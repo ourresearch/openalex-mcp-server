@@ -55,6 +55,7 @@ describe("text helpers", () => {
 
   it("ends a title at //, but not at a URL's", () => {
     expect(guessTitle("Radford A, et al. 2021. Learning transferable visual models//Proceedings of the 38th Conference. 1-15")).toBe("Learning transferable visual models");
+    expect(guessTitle("Li H, Wang Q. (2019). High voltage aqueous Zn//MnO2 batteries for grid storage. Energy Storage Mater. 20:1-9")).toContain("batteries for grid storage");
     expect(guessTitle("Fanning C. Reproducing kernel hilbert spaces on diagram groups https: //x.org/a")).toBe("Reproducing kernel hilbert spaces on diagram groups https: //x.org/a");
   });
   it("keeps the venue as a later guess, never the first", () => {

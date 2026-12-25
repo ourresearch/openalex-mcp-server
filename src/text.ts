@@ -206,8 +206,9 @@ export function titleHypotheses(citation: string, max = 3): string[] {
   s = s.replace(/\[[^\]]{0,40}\]/g, " ¶ ").replace(/\.(?=[A-Z][a-z])/g, ". ");
   // Chinese and Japanese end a part with "．", "。" or an unspaced ".".
   s = s.replace(/[．。.] ?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『《])/gu, " ¶ ").replace(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[．。.] ?/gu, " ¶ ");
-  // Russian and Chinese journals set the journal or proceedings off with "//"; after a colon it is a (broken) URL's.
-  s = s.replace(/(?<!: ?)\/\//g, " ¶ ");
+  // Russian and Chinese journals set the journal or proceedings off with "//"; after a colon it is a (broken) URL's, and
+  // between formulas ("Zn//MnO2 batteries") it is the title's own.
+  s = s.replace(/(?<!: ?)(?<=[\p{L}\p{N}]{3}|[\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}] ?|\s)\/\/(?= ?["“«]?(?:\p{Lu}\p{Ll}{2}|\p{Lu}{3}|In |[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]))/gu, " ¶ ");
   // Springer-style byline ending in a colon: "Kabsch, W.: A solution...", "Cao, J., Yang, J.: Mechanical...".
   // Only a space separates name parts here: a hyphen is already in the letter class, and listing it twice made a long
   // hyphenated run take exponential time (oxjob #3401).
