@@ -7,7 +7,7 @@
 import { OpenAlexError, type OpenAlexClient } from "./openalex";
 import { arxivDoi, InvalidIdError, shortId, workPath } from "./ids";
 import { matchFreeText, type FreeTextMatch } from "./references";
-import type { SameWorkJudge } from "./sameWork";
+import type { SameWorkAnswer, SameWorkJudge } from "./sameWork";
 import { extractDoi, extractYear } from "./text";
 
 export type IdKind = "doi" | "pmid" | "pmcid" | "arxiv" | "openalex";
@@ -52,6 +52,12 @@ const CHECK_SELECT = "id,doi,display_name,publication_year,type,authorships,prim
 /** Jev's probability from which a work is the one cited, and from which it may be (the bands of references.ts). */
 const FOUND_P = 0.7;
 const UNCERTAIN_P = 0.5;
+/**
+ * Jev's probability of "none" from which a printed ID's work is not the one described, whatever the search finds. On 661
+ * development references (oxjob #3401) the 240 given another reference's DOI scored 0.84 or more; the right DOIs Jev
+ * didn't confirm, mostly on references that print no title, scored 0.60 to 0.77.
+ */
+const NONE_P = 0.8;
 
 export interface PrintedId { kind: IdKind; value: string }
 
@@ -159,6 +165,7 @@ function textStatus(m: FreeTextMatch): "found" | "uncertain" | "not_found" {
 }
 
 const NOT_FOUND = "Not found in OpenAlex. OpenAlex doesn't hold every work, so a real reference can be missing from it.";
+const TOO_LITTLE = "The reference has too little text to confirm that its printed ID is right: compare them yourself.";
 const NO_JEV = "The check that compares a reference with a work didn't answer, so this match is unconfirmed: compare them yourself or try again.";
 
 /**
@@ -168,6 +175,7 @@ const NO_JEV = "The check that compares a reference with a work didn't answer, s
 export async function checkReference(client: OpenAlexClient, ref: string, judge: SameWorkJudge): Promise<{ result: CheckedReference; searched: boolean }> {
   const { id, text } = splitReference(ref);
   let idWork: any | null = null;
+  let same: SameWorkAnswer | null = null;
   let idMissing = "";
   if (id) {
     idWork = await lookUp(client, id);
@@ -176,7 +184,7 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
       if (!text) return { result: result(ref, "not_found", null, id.kind, undefined, `${idMissing} ${NOT_FOUND}`), searched: false };
     } else {
       if (!text) return { result: result(ref, "found", idWork, id.kind), searched: false };
-      const same = await judge(text, extractYear(text), [idWork]);
+      same = await judge(text, extractYear(text), [idWork]);
       if (!same) return { result: result(ref, "uncertain", idWork, id.kind, undefined, NO_JEV), searched: false };
       if (same.picked && same.p >= UNCERTAIN_P) {
         return { result: result(ref, same.p >= FOUND_P ? "found" : "uncertain", idWork, id.kind, same.p), searched: false };
@@ -186,8 +194,14 @@ export async function checkReference(client: OpenAlexClient, ref: string, judge:
   const m = await matchFreeText(client, text, CHECK_SELECT, judge);
   const status = textStatus(m);
   if (idWork && m.work?.id !== idWork.id) {
+    // Jev not picking the ID's work can also mean it can't tell, so a mismatch needs a confirmed other work or a clear "none".
+    if (status !== "found" && (same?.none ?? 0) < NONE_P) {
+      return { result: result(ref, "uncertain", idWork, id!.kind, same?.p, TOO_LITTLE), searched: true };
+    }
     const note = `The printed ${ID_LABEL[id!.kind]} belongs to a different work (id_work). `
-      + (m.work ? "work is the one the text describes." : "The work the text describes was not found in OpenAlex.");
+      + (status === "found" ? "work is the one the text describes."
+        : m.work ? "work may be the one the text describes; compare them yourself."
+        : "The work the text describes was not found in OpenAlex.");
     return { result: { ...result(ref, "id_mismatch", m.work, "text", m.match_p, note), id_work: { ...workCard(idWork), ...flags(idWork) } }, searched: true };
   }
   const note = [idMissing, status === "not_found" ? NOT_FOUND : m.matcher === "heuristic" ? NO_JEV : ""].filter(Boolean).join(" ");

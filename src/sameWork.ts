@@ -12,7 +12,7 @@ export const JEV_MODEL = "jev-1.13.0";
 export const MAX_CANDIDATES = 5;
 const MAX_AUTHORS = 6;
 const TIMEOUT_MS = 1000;
-/** After a failed call, skip Jev for this long, across the isolate's requests: an outage costs one timeout, not one per reference. */
+/** Unless a judge opts out (sharedPause: false): after a failed call, skip Jev for this long, across the isolate's requests: an outage costs one timeout, not one per reference. */
 const PAUSE_MS = 60_000;
 let pausedUntil = 0;
 export function resetJevPause() { pausedUntil = 0; }
@@ -56,15 +56,23 @@ export interface SameWorkAnswer {
   /** Index into the works shown of the most probable candidate, and its probability (even when "none" won). */
   best: number;
   p: number;
+  /** The probabilities of "none of the candidates" and "cannot tell"; absent when Jev didn't give them. */
+  none?: number;
+  unknown?: number;
 }
 
 /** Asks which of `works` (in the order given, at most MAX_CANDIDATES) the citation names; null when Jev can't answer. */
 export type SameWorkJudge = (citation: string, citationYear: number | null, works: any[]) => Promise<SameWorkAnswer | null>;
 
-export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS): SameWorkJudge {
-  return async (citation, citationYear, works) => {
-    if (!works.length || Date.now() < pausedUntil) return null;
-    const shown = works.slice(0, MAX_CANDIDATES);
+export interface JevOptions {
+  /** More tries after a failed call. Default 0. */
+  retries?: number;
+  /** Whether a failure pauses Jev for the whole isolate, and an earlier one's pause applies here. Default true. */
+  sharedPause?: boolean;
+}
+
+export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS, { retries = 0, sharedPause = true }: JevOptions = {}): SameWorkJudge {
+  const ask = async (citation: string, citationYear: number | null, shown: any[]): Promise<SameWorkAnswer | null> => {
     try {
       const res = await fetchImpl(JEV_URL, {
         method: "POST",
@@ -82,10 +90,18 @@ export function jevJudge(apiKey: string, fetchImpl: typeof fetch = fetch, timeou
         if (v > top) { top = v; picked = isCandidate; }
         if (isCandidate && v > p) { best = i; p = v; }
       }
-      return { picked, best, p: Math.max(p, 0) };
+      const { none, unknown } = probs;
+      return { picked, best, p: Math.max(p, 0), ...(typeof none === "number" ? { none } : {}), ...(typeof unknown === "number" ? { unknown } : {}) };
     } catch {
-      pausedUntil = Date.now() + PAUSE_MS;
       return null;
     }
+  };
+  return async (citation, citationYear, works) => {
+    if (!works.length || (sharedPause && Date.now() < pausedUntil)) return null;
+    const shown = works.slice(0, MAX_CANDIDATES);
+    let answer: SameWorkAnswer | null = null;
+    for (let i = 0; i <= retries && !answer; i++) answer = await ask(citation, citationYear, shown);
+    if (!answer && sharedPause) pausedUntil = Date.now() + PAUSE_MS;
+    return answer;
   };
 }

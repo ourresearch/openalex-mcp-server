@@ -144,6 +144,28 @@ describe("one reference", () => {
     expect(body.results[0].note).toContain("not found in OpenAlex");
   });
 
+  it("says uncertain, not mismatch, when Jev can't tell and the search confirms no other work", async () => {
+    for (const probs of <Record<string, number>[]>[{ c1: 0.3, none: 0.7 }, { c1: 0.1, none: 0.2, unknown: 0.7 }, { c1: 0.3, unknown: 0.7 }]) {
+      stub({ jev: () => probs });
+      const { body, cost } = await check(["LeCun. Nature 2015;521:436. doi:10.1000/1"]);
+      expect(body.results[0]).toMatchObject({ status: "uncertain", work_id: DEEP.id, matched_on: "doi", match_probability: probs.c1 });
+      expect(body.results[0].note).toContain("too little text");
+      expect(body.results[0].id_work).toBeUndefined();
+      expect(cost).toBe("10");
+    }
+  });
+
+  it("needs a clear none, or another work found, for a mismatch", async () => {
+    stub({ jev: () => ({ c1: 0.2, none: 0.8 }) });
+    expect((await check([`${ABSENT_TEXT} doi:10.1000/1`])).body.results[0]).toMatchObject({ status: "id_mismatch", work: null, id_work: { id: DEEP.id } });
+    // a book cited with the DOI of its review: Jev is unsure of the review, and the search finds the book
+    stub({ jev: (s) => (s.candidates[0].title === BLAST.display_name ? { c1: 0.27, none: 0.73 } : { c1: 0.99, none: 0.01 }) });
+    expect((await check([`${DEEP_TEXT} doi:10.1000/2`])).body.results[0]).toMatchObject({ status: "id_mismatch", work_id: DEEP.id, id_work: { id: BLAST.id } });
+    // another work that is only a maybe is no evidence against the ID
+    stub({ jev: (s) => (s.candidates[0].title === BLAST.display_name ? { c1: 0.27, none: 0.73 } : { c1: 0.6, none: 0.4 }) });
+    expect((await check([`${DEEP_TEXT} doi:10.1000/2`])).body.results[0]).toMatchObject({ status: "uncertain", work_id: BLAST.id });
+  });
+
   it("is no mismatch when the search leads back to the ID's own work", async () => {
     let n = 0;
     stub({ jev: (s) => (n++ ? truthfulJev(s) : { c1: 0.1, unknown: 0.9 }) });
@@ -283,6 +305,40 @@ describe("POST /references/check", () => {
       const res = await handle(post({ references: [DEEP_TEXT] }), { ...ENV, [k]: undefined });
       expect(res.status).toBe(503);
     }
+  });
+
+  it("retries Jev once, and one reference's failure pauses Jev for no other", async () => {
+    let n = 0;
+    stub({ jev: (s) => (n++ ? truthfulJev(s) : null) });
+    expect((await check([DEEP_TEXT])).body.results[0].status).toBe("found");
+    expect(jevCalls()).toHaveLength(2);
+    stub({ jev: (s) => (/LeCun/.test(s.citation) ? null : truthfulJev(s)) });
+    const { body } = await check([DEEP_TEXT, BLAST_TEXT]);
+    expect(body.results.map((r: any) => r.status)).toEqual(["uncertain", "found"]);
+    expect(jevCalls()).toHaveLength(3);
+    expect((await check([BLAST_TEXT])).body.results[0].status).toBe("found");
+  });
+
+  it("gives Jev 5 s", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await check([`${DEEP_TEXT} doi:10.1000/1`]);
+    expect(timeout.mock.calls.map((c) => c[0])).toContain(5000);
+    expect(timeout.mock.calls.map((c) => c[0])).not.toContain(1000);
+    timeout.mockRestore();
+  });
+
+  it("checks four references at a time", async () => {
+    let active = 0, most = 0;
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (u: any, init: any) => {
+      if (!String(u).includes("/works/")) return answer(u, init);
+      most = Math.max(most, ++active);
+      await new Promise((r) => setTimeout(r, 1));
+      active--;
+      return answer(u, init);
+    });
+    await check(Array(20).fill("10.1000/1"));
+    expect(most).toBe(4);
   });
 
   it("logs one line a request, with counts and account ids, and no key or reference", async () => {

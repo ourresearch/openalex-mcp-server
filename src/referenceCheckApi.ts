@@ -37,8 +37,14 @@ export const MAX_REFERENCE_CHARS = 1000;
 /** Room for the largest valid list, its non-ASCII characters escaped as \uXXXX. */
 export const MAX_BODY_BYTES = 1_000_000;
 export const CREDITS_PER_TEXT_SEARCH = 10;
-/** As many as resolve_references: a text reference can take up to five searches. */
-const CONCURRENCY = 8;
+/**
+ * References checked at once. A Worker holds six connections waiting for an answer and queues the rest, with their
+ * timeouts already running. On 100 text references under an imitated six-connection limit (oxjob #3401), 4 at a time
+ * queued 3% of calls and took 6 s; 5 queued about 30% and saved 1 s; 8 queued 95%.
+ */
+const CONCURRENCY = 4;
+/** Jev answers in about 0.1 s; the rest is room for a queued call. A failure is retried once and pauses nobody else. */
+const JEV_TIMEOUT_MS = 5000;
 
 const HEALTH_FRESH_MS = 15_000;
 /** How long a last-known bad state still counts when search health can't be read. */
@@ -156,7 +162,7 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
   }
 
   const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE });
-  const judge = jevJudge(env.TYPESAFE_API_KEY, (...args) => fetch(...args));
+  const judge = jevJudge(env.TYPESAFE_API_KEY, (...args) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false });
   const failures: string[] = [];
   let textSearches = 0;
   const results = await pool(parsed.references, CONCURRENCY, async (ref): Promise<CheckedReference> => {

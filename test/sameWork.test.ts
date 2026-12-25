@@ -66,7 +66,7 @@ describe("matchFreeText with a same-work judge (oxjob #1330)", () => {
 describe("jevJudge", () => {
   it("sends the request to Jev and reads the best candidate even when 'none' wins", async () => {
     const f = vi.fn(async () => answer({ c1: 0.2, c2: 0.3, none: 0.5 }));
-    expect(await jevJudge("k", f as any)("cite 2010", 2010, [sci, sci])).toEqual({ picked: false, best: 1, p: 0.3 });
+    expect(await jevJudge("k", f as any)("cite 2010", 2010, [sci, sci])).toEqual({ picked: false, best: 1, p: 0.3, none: 0.5 });
     const [url, init] = (f.mock.calls[0] as any[]) ?? [];
     expect(url).toBe(JEV_URL);
     expect(init.body).toBe(JSON.stringify(buildRequest("cite 2010", 2010, [sci, sci])));
@@ -83,5 +83,25 @@ describe("jevJudge", () => {
     const f = vi.fn(async () => answer({ c1: 1 }));
     await jevJudge("k", f as any)("x", null, Array.from({ length: 8 }, () => sci));
     expect(JSON.parse((f.mock.calls[0] as any[])[1].body).state.candidates).toHaveLength(5);
+  });
+});
+
+describe("jevJudge's options and probabilities (oxjob #3401)", () => {
+  it("returns the probabilities of none and unknown, when Jev gives them", async () => {
+    expect(await judgeOf({ c1: 0.2, none: 0.7, unknown: 0.1 })(ref, 2010, [sci])).toEqual({ picked: false, best: 0, p: 0.2, none: 0.7, unknown: 0.1 });
+    expect(await judgeOf({ c1: 0.9 })(ref, 2010, [sci])).toEqual({ picked: true, best: 0, p: 0.9 });
+  });
+
+  it("by default tries once and pauses every default judge; with sharedPause off it neither sets nor heeds the pause", async () => {
+    let calls = 0;
+    const down = (async () => { calls++; return new Response("down", { status: 503 }); }) as any;
+    const own = { retries: 1, sharedPause: false };
+    expect(await jevJudge("k", down, 5000, own)(ref, 2010, [sci])).toBeNull();
+    expect(calls).toBe(2);
+    expect(await judgeOf({ c1: 0.9 })(ref, 2010, [sci])).not.toBeNull();   // the checker's failure paused nobody
+    expect(await jevJudge("k", down)(ref, 2010, [sci])).toBeNull();
+    expect(calls).toBe(3);
+    expect(await judgeOf({ c1: 0.9 })(ref, 2010, [sci])).toBeNull();   // the default judge's did
+    expect(await jevJudge("k", (async () => answer({ c1: 0.9 })) as any, 5000, own)(ref, 2010, [sci])).not.toBeNull();
   });
 });
