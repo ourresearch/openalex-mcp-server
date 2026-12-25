@@ -135,7 +135,9 @@ export function titleHypotheses(citation: string, max = 3): string[] {
   s = s.replace(/\b(available (at|from|online)|dispon[ií]vel em|disponible en|retrieved from|accessed|acesso em|consultado el)\b[^.]*\.?/gi, " ¶ ");
   s = s.replace(/\[[^\]]{0,40}\]/g, " ¶ ").replace(/\.(?=[A-Z][a-z])/g, ". ");
   // Springer-style byline ending in a colon: "Kabsch, W.: A solution...", "Cao, J., Yang, J.: Mechanical...".
-  s = s.replace(/^((?:(?:and\s+|&\s+)?[\p{Lu}][\p{L}'’-]+(?:[ -][\p{Lu}][\p{L}'’-]+)*,\s*(?:[\p{Lu}]\.\s?-?){1,3},?\s*)+):\s+/u, " ¶ ");
+  // Only a space separates name parts here: a hyphen is already in the letter class, and listing it twice made a long
+  // hyphenated run take exponential time (oxjob #3401).
+  s = s.replace(/^((?:(?:and\s+|&\s+)?[\p{Lu}][\p{L}'’-]+(?: [\p{Lu}][\p{L}'’-]+)*,\s*(?:[\p{Lu}]\.\s?-?){1,3},?\s*)+):\s+/u, " ¶ ");
   // Removed fragments leave a ¶ sentinel so the pieces around them become separate chunks.
   s = s.replace(/\bet\s+al\.?/gi, " ¶ ");
   // A year separates only where punctuation follows it ("2015;521", "1973. The", "2020, Defending"), so a year

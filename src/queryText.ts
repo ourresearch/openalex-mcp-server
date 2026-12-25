@@ -38,6 +38,9 @@ import { frontDoor, keywordFallback } from "./frontDoor";
 import { HELP_EFFORT, HELP_MODEL, helpDesk, routeQuestion, type RouteResult } from "./router";
 import { OpenAlexClient } from "./openalex";
 import { JEV_URL, JEV_MODEL } from "./sameWork";
+import { accountOf, coloOf, type Account } from "./proxyCaller";
+
+export { accountOf, USER_ID_HEADER, ORG_ID_HEADER, type Account } from "./proxyCaller";
 
 export interface QueryWriterEnv {
   ENVIRONMENT?: string;
@@ -307,13 +310,6 @@ export async function handle(req: Request, env: QueryWriterEnv, deps: Deps = {},
 }
 
 /**
- * The caller's account, as the API proxy names it: the proxy sets these headers from the key it checked and drops any
- * the caller sent, and only the proxy reaches this Worker (no route), so they can be trusted. Ids only, never the key.
- */
-export const USER_ID_HEADER = "X-OpenAlex-User-Id";
-export const ORG_ID_HEADER = "X-OpenAlex-Org-Id";
-export interface Account { userId: string | null; orgId: string | null }
-/**
  * The model refused the call because of where it came from, not what it asked: Anthropic answers 403 "forbidden"
  * ("Request not allowed") to a call from a region it doesn't serve, and a Worker runs, and calls out, in the Cloudflare
  * data center nearest the person (#1494: one account, 23 and 27 Nov 2026; replays from the US answered). We don't
@@ -326,17 +322,6 @@ function modelRefusedHere(run: Pick<AgentRun, "errorStatus" | "errorType">): boo
 }
 export const REFUSED_HERE_NOTE = "Questions in plain words aren't available in your region, so I can't answer this one. "
   + "A paper's title, DOI or link, a name, or plain search words still work here.";
-
-/** The Cloudflare data center the request ran in (and called the model from), as its airport code; null when unknown. */
-function coloOf(req: Request): string | null {
-  const colo = (req as { cf?: { colo?: unknown } }).cf?.colo;
-  return typeof colo === "string" ? colo : null;
-}
-
-export function accountOf(req: Request): Account {
-  const id = (h: string) => req.headers.get(h)?.trim().slice(0, 100) || null;
-  return { userId: id(USER_ID_HEADER), orgId: id(ORG_ID_HEADER) };
-}
 
 /** The kind of answer a query gives: one number, a table of groups, a list of things, or the general form (oql.ts). */
 export function shapeOf(oql: string | null | undefined): "number" | "table" | "list" | "general" | null {

@@ -5,14 +5,13 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { OpenAlexClient, OpenAlexError, type ListResponse } from "./openalex";
-import { workPath, entityPath, InvalidIdError, shortId, idList, arxivDoi, type EntityType } from "./ids";
+import { workPath, entityPath, shortId, idList, type EntityType } from "./ids";
 import { shapeWork, shapeEntity, serializeWithinBudget, compact, RETRACTION_WARNING, PULLED_WARNING } from "./shape";
 import {
   workFilterShape, buildWorkFilter, assertSemanticCompatible, GROUP_BY_FIELDS, type GroupByKey,
   pulledShape, pulledChoice, pulledView,
 } from "./filters";
-import { extractDoi } from "./text";
-import { matchFreeText } from "./references";
+import { resolveReference } from "./checkReferences";
 import type { SameWorkJudge } from "./sameWork";
 import { pool } from "./pool";
 import { rankByTopicWorks, TOPIC_RANK_POOL, type TopicRankKind } from "./entityTopics";
@@ -575,22 +574,8 @@ export function createServer(ctx: ServerContext): McpServer {
           return compact({ ...flagged, on_profile: on, authorship_match: on ? undefined : pick.this_authorship, ambiguous_bylines: pick.ambiguous_bylines });
         };
         const resolveOne = async (ref: string) => {
-          const input = ref.trim();
-          const doi = extractDoi(input);
-          const bare = shortId(input);
-          const isId = doi || (bare && /^W\d+$/.test(bare)) || /^(pmid:|pmcid:|pmc)?\d{5,9}$/i.test(input) || arxivDoi(input);
-          if (isId) {
-            try {
-              const w = await client.get(workPath(doi ?? input), { select: LIST_SELECT.join(",") });
-              return annotate({ input, match: "exact", matched_on: doi ? "doi" : "id", work: shapeWork(w) }, w);
-            } catch (e: any) {
-              if (e instanceof OpenAlexError && e.status === 404) return { input, match: "none", note: "No OpenAlex work has this identifier." };
-              if (e instanceof InvalidIdError) return { input, match: "none", note: e.message };
-              throw e;
-            }
-          }
-          const m = await matchFreeText(client, input, LIST_SELECT.join(","), ctx.sameWork);
-          return annotate(compact({ input, ...m, work: m.work ? shapeWork(m.work) : undefined }), m.work);
+          const r = await resolveReference(client, ref, LIST_SELECT.join(","), ctx.sameWork);
+          return annotate(compact({ ...r, work: r.work ? shapeWork(r.work) : undefined }), r.work);
         };
         // Eight at a time: a free-text reference can take up to five searches, and keys have a per-second cap.
         const results = await pool(references, 8, resolveOne);

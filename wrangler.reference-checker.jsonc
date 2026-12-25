@@ -1,0 +1,31 @@
+{
+  // openalex-reference-checker (oxjob #3401): a list of references against OpenAlex, behind
+  // api.openalex.org/references/check. No route and no workers.dev URL: only the API proxy reaches it, over a service
+  // binding, so every call is settled against the caller's credits there.
+  // Deploy: npx wrangler deploy -c wrangler.reference-checker.jsonc
+  // Secrets: npx wrangler secret put NAME -c wrangler.reference-checker.jsonc; it answers 503 until all three are set.
+  //   OPENALEX_SERVICE_KEY - the OpenAlex key its lookups and searches run on, never the caller's
+  //   TYPESAFE_API_KEY     - Jev, which says whether a reference and a work are the same
+  //   SEARCH_HEALTH_KEY    - the API proxy's secret of the same name, for GET /search-health
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openalex-reference-checker",
+  "account_id": "a452eddbbe06eb7d02f4879cee70d29c",
+  "main": "src/referenceChecker.ts",
+  "compatibility_date": "2026-08-01",
+  // global_fetch_strictly_public: calls to api.openalex.org must go through the public route (the API proxy), or a
+  // same-account fetch can go straight to the origin (see wrangler.query-writer.jsonc).
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // One line per request: counts, credits and the account's ids, never a key or a reference (referenceCheckApi.ts).
+  // They go to Better Stack like the query writer's; Cloudflare keeps no copy.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "persist": false, "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "destinations": ["betterstack-mcp-server"] }
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "OPENALEX_API_BASE": "https://api.openalex.org"
+  }
+}
