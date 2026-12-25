@@ -186,6 +186,13 @@ describe("a reference that prints no title", () => {
     expect(await byNumber("Brandt, Phys. Rev. D 74, 085006; 75, 12; 76, 13 (2006)")).toBe(2);
     expect(await byNumber("Brandt, Phys. Rev. D 74, 085006")).toBe(0);
   });
+  it("is the only kind narrowed to works with its numbers: a printed title that nearly fits keeps the others beside it", async () => {
+    const own = work("W15", "A Statistical Model for Urban Radio Propogation", 1977, { author: "Hajime Suzuki", venue: "IRE Transactions on Communications Systems", biblio: { volume: "25", first_page: "673" } });
+    const other = work("W16", "Radio propagation in urban areas", 1978, { author: "Anita Longley" });
+    const { client } = fakeClient((f) => (f.startsWith("biblio.") ? [own] : f.includes(" OR ") ? [own, other] : []));
+    await matchFreeText(client, "Suzuki, H. (1977). A statistical model for urban radio propagation. IEEE Transactions on Communications, 25, 673–680.", "id", pickFirst);
+    expect(seen.at(-1)!.map((w) => w.id)).toEqual([own.id, other.id]);
+  });
   it("costs a reference whose title matched nothing more", async () => {
     const { client, filters } = fakeClient(() => [work("W13", "Songbird migration in urban heat islands", 2019, { author: "Jo Smith" })]);
     await matchFreeText(client, "Smith J. Songbird migration in urban heat islands. Ecology. 2019;570:123-130.", "id");

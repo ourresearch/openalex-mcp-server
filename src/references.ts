@@ -295,8 +295,9 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
       return { s, numbers, fit, rank: s.score + fit };
     }).filter((r) => r.numbers || !r.s.vetoed).sort((a, b) => b.rank - a.rank);
     // The citation prints no title, and a work has its numbers and an author or the venue: what the title searches found
-    // only shares words with the venue's name.
-    const worth = ranked.some((r) => r.fit >= NUMBERS_FIT) ? ranked.filter((r) => r.numbers) : ranked;
+    // only shares words with the venue's name. When its title fits too, the others stay: shown one work alone, Jev is
+    // less sure of it (0.31 against 0.78 beside four others).
+    const worth = ranked.some((r) => r.fit >= NUMBERS_FIT && label(r.s) === "none") ? ranked.filter((r) => r.numbers) : ranked;
     const shown = worth.slice(0, MAX_CANDIDATES).map((r) => r.s);
     jev = shown.length ? await judge(input, year, shown.map((s) => s.w)) : null;
     if (shown.length) verdict = !jev ? "unavailable" : jev.picked ? "picked" : (jev.none ?? 0) > (jev.unknown ?? 0) ? "none" : "unknown";
