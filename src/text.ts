@@ -95,6 +95,18 @@ export function inOtherScript(s: string): boolean {
   return words.filter((w) => !/^[a-z0-9]/.test(w)).length * 2 > words.length;
 }
 
+/**
+ * A title as plain words for a title.search filter, where it would otherwise be read as syntax: AND, OR and NOT in
+ * capitals are operators ("TO BE OR NOT TO BE"), "|" is OR, "!" is NOT, "*" and "?" are wildcards, "~" is fuzzy, quotes
+ * make a phrase and a comma ends the filter. Hyphens, apostrophes and colons are not syntax and stay.
+ */
+export function plainWords(s: string): string {
+  return s
+    .replace(/[*?~"“”„‟|!()[\]{}^\\,;]/g, " ")
+    .replace(/(?<![\p{L}\p{N}])(?:AND|OR|NOT)(?![\p{L}\p{N}])/gu, (w) => w.toLowerCase())
+    .replace(/\s+/g, " ").trim();
+}
+
 /** An order-free key for "same words" comparisons of two titles. */
 export const tokenKey = (s: string) => [...tokens(s)].join(" ");
 

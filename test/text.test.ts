@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle, tokens } from "../src/text";
+import { titleCoverage, queryCoverage, extractYear, extractDoi, guessSurnames, titleHypotheses, venueness, venueCoverage, mainTitle, tokens, plainWords } from "../src/text";
 
 const guessTitle = (citation: string) => titleHypotheses(citation)[0]!;
 
@@ -92,5 +92,17 @@ describe("other scripts", () => {
     ["越川 正三. 「三四郎」における「影響」. 関西大学文学論集, 1989, 39: 1.", "「三四郎」における「影響」"],
   ])("guesses the title of %s", (citation, title) => {
     expect(guessTitle(citation)).toBe(title);
+  });
+});
+
+describe("plainWords", () => {
+  it.each([
+    ["cancer OR tumor AND gene", "cancer or tumor and gene"], ["TO ERR IS HUMAN OR NOT", "TO ERR IS HUMAN or not"], ["(NOT:impact) AND", "not:impact and"],
+    ["can* ther* A* search", "can ther A search"], ["!cancer|tumor||gene", "cancer tumor gene"], ["\"open access\"~5 “curly” „low”", "open access 5 curly low"],
+    ["Should we ditch impact factors?", "Should we ditch impact factors"], ["a,is_retracted:true;b", "a is_retracted:true b"], ["f(x)^2 [sic] {y} \\z", "f x 2 sic y z"],
+    ["Meta-analysis: Alzheimer’s and O'Brien's e-cigarettes & H2O/CO2", "Meta-analysis: Alzheimer’s and O'Brien's e-cigarettes & H2O/CO2"],
+    ["NOTES ON ANDROID ORES, NORTH", "NOTES ON ANDROID ORES NORTH"], ["Проблема Борсука", "Проблема Борсука"], ["深度学习：推进", "深度学习：推进"], ["*?!", ""],
+  ])("%s -> %s", (title, plain) => {
+    expect(plainWords(title)).toBe(plain);
   });
 });

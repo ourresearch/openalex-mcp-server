@@ -99,6 +99,33 @@ describe("orFallbackWords", () => {
   });
 });
 
+describe("what is sent as a search", () => {
+  it.each([
+    ["Smith J. cancer OR tumor OR gene OR cell OR protein OR therapy OR mice OR human OR clinical OR model OR study. J Test 2020."],
+    ["Smith J. can* ther* pro* gen* cel* hum* mic* stu* mod* cli*. J Test 2020."],
+    ["Smith J. \"((((open access)))) AND (NOT (impact)) ~10 ^5. J Test 2020."],
+    ["Smith J. !cancer|tumor|gene,is_retracted:true,publication_year:2020. J Test 2020."],
+    ["SMITH J. CORAL REEFS DO NOT RECOVER AND KELP OR SEAGRASS DECLINES: WHAT NEXT? ECOLOGY, 2020."],
+  ])("is plain words: %s", async (citation) => {
+    const { client, filters } = fakeClient(() => []);
+    await matchFreeText(client, citation, "id");
+    expect(filters.length).toBeGreaterThan(0);
+    for (const f of filters) {
+      const [, text, rest] = f.match(/^title\.search:([^,]*)(,publication_year:\d{4}-\d{4})?$/) ?? [];
+      expect([f, text !== undefined]).toEqual([f, true]);
+      expect(text).not.toMatch(/[*?~"|!()^]|\b(AND|NOT)\b/);
+      const ors = text!.match(/\bOR\b/g) ?? [];
+      expect(ors.length).toBeLessThanOrEqual(5);
+      if (ors.length) expect([rest, text]).toEqual([undefined, expect.stringMatching(/^\S+( OR \S+)+$/)]);   // the checker's own fallback
+    }
+  });
+  it("sends nothing when there are no words", async () => {
+    const { client, filters } = fakeClient(() => []);
+    expect((await matchFreeText(client, "!!! ***", "id")).match).toBe("none");
+    expect(filters).toEqual([]);
+  });
+});
+
 describe("what a miss rests on", () => {
   const citation = "Smith J. Songbird migration in urban heat islands. Ecology. 2019;570:123-130.";
   const near = work("W3", "Songbird migration in urban gardens and parks", 2019);

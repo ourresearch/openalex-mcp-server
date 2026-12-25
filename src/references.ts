@@ -12,7 +12,7 @@
  * its type (a review, a peer review or a journal's front matter is not the cited work).
  */
 import { OpenAlexError, pulledParams, type OpenAlexClient, type ListResponse } from "./openalex";
-import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, contentTokens, inOtherScript, searchTokens, venueness, venueCoverage, tokenKey, mainTitle } from "./text";
+import { titleCoverage, queryCoverage, extractYear, guessSurnames, titleHypotheses, contentTokens, inOtherScript, searchTokens, venueness, venueCoverage, tokenKey, mainTitle, plainWords } from "./text";
 import { MAX_CANDIDATES, type SameWorkJudge, type SameWorkAnswer } from "./sameWork";
 
 export type MatchLabel = "exact" | "likely" | "uncertain" | "none";
@@ -191,11 +191,13 @@ async function search(client: OpenAlexClient, queries: Query[], select: string, 
   return settled.map((s) => (s.status === "fulfilled" ? s.value.results ?? [] : null));
 }
 
-const q = (text: string, extra = "", per_page = PER_PAGE): Query => ({ filter: `title.search:${text.replace(/,/g, " ")}${extra}`, per_page });
+/** Reference text reaches the API only through here or orFallbackWords, whose words hold letters and digits alone. */
+const q = (text: string, extra = "", per_page = PER_PAGE): Query => ({ filter: `title.search:${plainWords(text)}${extra}`, per_page });
 
 export async function matchFreeText(client: OpenAlexClient, input: string, select: string, judge?: SameWorkJudge): Promise<FreeTextMatch> {
   const hyps = titleHypotheses(input, 3);
   const first = hyps[0]!;
+  if (!plainWords(first)) return { match: "none", work: null, note: "The reference holds no words to search for.", search_failed: false };
   const main = mainTitle(first);
   const guesses: Guess[] = hyps.map((text, i) => ({ text, weight: [1, 0.85, 0.7][i]!, primary: i === 0, venue: venueness(text) >= 0.8, own: inOtherScript(text) }));
   if (main) guesses.splice(1, 0, { text: main, weight: 0.9, primary: true, venue: false, own: false });
