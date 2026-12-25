@@ -7,7 +7,8 @@ import { ORG_ID_HEADER, USER_ID_HEADER } from "../src/proxyCaller";
 import { titleHypotheses } from "../src/text";
 import { JEV_URL, resetJevPause } from "../src/sameWork";
 
-const ENV: ReferenceCheckerEnv = { OPENALEX_API_BASE: "https://api.openalex.org", OPENALEX_SERVICE_KEY: "service-secret", TYPESAFE_API_KEY: "jev-secret" };
+const API = "https://api.openalex.org";
+const ENV: ReferenceCheckerEnv = { OPENALEX_API_BASE: API, OPENALEX_SERVICE_KEY: "service-secret", TYPESAFE_API_KEY: "jev-secret" };
 
 const work = (id: string, title: string, year: number, author: string, extra: Record<string, any> = {}) => ({
   id: `https://openalex.org/${id}`, doi: `https://doi.org/10.1000/${id.toLowerCase()}`, display_name: title, publication_year: year, type: "article",
@@ -43,7 +44,9 @@ const truthfulCompare = ({ citation, record }: any): { title: Likelihoods; autho
 };
 
 interface World { compare?: (state: any) => ReturnType<typeof truthfulCompare> | null; jev?: (state: any) => Record<string, number> | null; searchFails?: (title: string) => boolean; failure?: () => Response; finds?: (title: string) => any[]; onLookup?: () => void; really?: (url: string) => boolean; record?: any }
-let calls: Array<{ url: string; auth: string | null; headers: Headers; body: any }>;
+/** The URL a call asks for: a private request's is in its body (oxjob #3401). */
+const urlOf = (u: any, init: any = {}) => (String(u) === `${API}/private-request` ? API + JSON.parse(init.body).path : String(u));
+let calls: Array<{ sentTo: string; url: string; auth: string | null; headers: Headers; body: any }>;
 const searches = () => calls.filter((c) => c.url.includes("title.search"));
 const jevCalls = () => calls.filter((c) => c.url === JEV_URL && c.body.questions.cited_work);
 const compareCalls = () => calls.filter((c) => c.url === JEV_URL && c.body.questions.title);
@@ -51,10 +54,10 @@ const compareCalls = () => calls.filter((c) => c.url === JEV_URL && c.body.quest
 function stub(world: World = {}) {
   calls = [];
   vi.stubGlobal("fetch", vi.fn(async (u: any, init: any = {}) => {
-    const url = decodeURIComponent(String(u).replace(/\+/g, " "));
+    const url = decodeURIComponent(urlOf(u, init).replace(/\+/g, " "));
     const headers = new Headers(init.headers);
     const body = init.body ? JSON.parse(init.body) : null;
-    calls.push({ url, auth: headers.get("Authorization"), headers, body });
+    calls.push({ sentTo: String(u), url, auth: headers.get("Authorization"), headers, body });
     if (url === JEV_URL && body.questions.title) {
       const a = (world.compare ?? truthfulCompare)(body.state);
       return a ? json({ answers: { title: { probabilities: a.title }, authors: { probabilities: a.authors } } }) : json({}, 503);
@@ -681,11 +684,18 @@ describe("POST /references/check", () => {
     timeout.mockRestore();
   });
 
+  it("puts nothing from a reference in a URL", async () => {
+    await check([`${DEEP_TEXT} doi:10.1000/1`, BLAST_TEXT]);
+    expect(searches().length).toBeGreaterThan(0);
+    expect(calls.some((c) => c.url.includes("/works/"))).toBe(true);
+    expect(new Set(calls.map((c) => c.sentTo))).toEqual(new Set([`${API}/private-request`, JEV_URL]));
+  });
+
   it("checks four references at a time", async () => {
     let active = 0, most = 0;
     const answer = globalThis.fetch;
     vi.stubGlobal("fetch", async (u: any, init: any) => {
-      if (!String(u).includes("/works/")) return answer(u, init);
+      if (!urlOf(u, init).includes("/works/")) return answer(u, init);
       most = Math.max(most, ++active);
       await new Promise((r) => setTimeout(r, 1));
       active--;

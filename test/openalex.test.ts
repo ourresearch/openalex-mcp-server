@@ -133,3 +133,32 @@ describe("the proxy's 504 (oxjob #2003)", () => {
     expect(err.message).toMatch(/Narrow it/);
   });
 });
+
+describe("privateRequests (oxjob #3401)", () => {
+  const sent = async (privateRequests?: boolean, answers = [jsonResponse(200, { ok: 1 })]) => {
+    const fetched = vi.fn(async (_u: any, _init: any) => answers.shift()!);
+    vi.stubGlobal("fetch", fetched);
+    const c = new OpenAlexClient({ apiKey: "k", privateRequests });
+    expect(await c.get("/works", { filter: "title.search:secret words", per_page: 5 })).toEqual({ ok: 1 });
+    return { calls: fetched.mock.calls.map(([u, init]) => ({ url: String(u), ...init })), c };
+  };
+
+  it("sends the path and query in the body, and nothing of them in the URL", async () => {
+    const { calls: [on] } = await sent(true);
+    const { calls: [off] } = await sent();
+    expect([on.method, on.url]).toEqual(["POST", "https://api.openalex.org/private-request"]);
+    expect("https://api.openalex.org" + JSON.parse(on.body).path).toBe(off.url);
+    expect(on.headers).toEqual({ ...off.headers, "Content-Type": "application/json" });
+  });
+
+  it("is off by default", async () => {
+    const { calls: [off] } = await sent();
+    expect([off.method, off.url, off.body]).toEqual(["GET", "https://api.openalex.org/works?filter=title.search%3Asecret+words&per_page=5", undefined]);
+  });
+
+  it("retries and counts credits as a GET does", async () => {
+    const { calls, c } = await sent(true, [jsonResponse(429, {}, { "retry-after": "0.01" }), jsonResponse(200, { ok: 1 }, { "x-ratelimit-credits-used": "10" })]);
+    expect(calls.map((x) => x.url)).toEqual(Array(2).fill("https://api.openalex.org/private-request"));
+    expect(c.creditsUsed).toBe(10);
+  });
+});

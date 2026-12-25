@@ -22,6 +22,11 @@ export interface OpenAlexClientOptions {
   oqlStyle?: string;
   /** How many times a request refused by a per-second limit is sent again. Default 1. */
   rateRetries?: number;
+  /**
+   * Send each get() as POST /private-request with its path and query in the body, so text we mustn't keep stays out of
+   * request logs, which record URLs (oxjob #3401). The API proxy takes it only from accounts it lists. Default false.
+   */
+  privateRequests?: boolean;
 }
 
 export interface Budget {
@@ -79,6 +84,7 @@ export class OpenAlexClient {
   private readonly timeoutMs: number;
   private readonly oqlStyle?: string;
   private readonly rateRetries: number;
+  private readonly privateRequests: boolean;
   /** Credits spent through this client instance (sum of X-RateLimit-Credits-Used). */
   creditsUsed = 0;
   /** Last seen daily budget headers (X-RateLimit-Remaining/Limit/Reset). */
@@ -93,6 +99,7 @@ export class OpenAlexClient {
     this.timeoutMs = opts.timeoutMs ?? 25_000;
     this.oqlStyle = opts.oqlStyle || undefined;
     this.rateRetries = opts.rateRetries ?? 1;
+    this.privateRequests = opts.privateRequests ?? false;
   }
 
   /**
@@ -114,6 +121,11 @@ export class OpenAlexClient {
 
   /** GET, sent again on transient failures (query timeout, a per-second limit, 5xx): see retrying(). */
   async get<T = any>(path: string, params: Params = {}): Promise<T> {
+    if (this.privateRequests) {
+      const { pathname, search } = new URL(this.buildUrl(path, params));
+      const body = JSON.stringify({ path: pathname + search });
+      return this.retrying(() => this.request<T>(`${this.baseUrl}/private-request`, { method: "POST", body, contentType: "application/json" }));
+    }
     return this.retrying(() => this.getOnce<T>(path, params));
   }
 

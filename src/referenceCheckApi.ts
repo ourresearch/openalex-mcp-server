@@ -157,7 +157,8 @@ async function answer(req: Request, env: ReferenceCheckerEnv): Promise<Outcome> 
     return refuse(429, "insufficient_credits", "Insufficient credits", `This list can cost up to ${most} credits and you have ${remaining} left. Nothing was checked or charged. Send fewer references, or see https://openalex.org/pricing.`);
   }
 
-  const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE, rateRetries: RATE_RETRIES });
+  // Private: titles and DOIs from people's unpublished drafts stay out of the API's request logs.
+  const client = new OpenAlexClient({ apiKey: env.OPENALEX_SERVICE_KEY, baseUrl: env.OPENALEX_API_BASE, rateRetries: RATE_RETRIES, privateRequests: true });
   const whileUp = untilJevIsDown();
   const jev = [env.TYPESAFE_API_KEY, (...args: Parameters<typeof fetch>) => fetch(...args), JEV_TIMEOUT_MS, { retries: 1, sharedPause: false }] as const;
   const [judge, compare] = [whileUp(jevJudge(...jev)), whileUp(jevComparer(...jev))];
