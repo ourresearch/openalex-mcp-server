@@ -5,6 +5,17 @@ const STOP = new Set(["a", "an", "the", "of", "and", "or", "in", "on", "for", "t
 /** Lowercase, accents off, every script kept ("Arañas" -> "aranas", Cyrillic stays Cyrillic). */
 export const fold = (s: string) => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
 
+/**
+ * Full-width and other compatibility forms of ASCII marks, letters and digits as plain ones ("LoRA：" -> "LoRA:"): Chinese
+ * and Japanese journals print English references with them. Commas, semicolons and brackets have their space built in, so
+ * they get a real one, which also keeps them out of a DOI beside them. A letter in any script stays as it is.
+ */
+export function plainMarks(s: string): string {
+  return s
+    .replace(/[，；）］]/g, "$& ").replace(/[（［]/g, " $&")
+    .replace(/[\uFE50-\uFE6F\uFF01-\uFF5E\uFF61-\uFF65]/g, (c) => c.normalize("NFKC"));
+}
+
 /** Folded words, stopwords kept, every script: for comparing a pasted title or name with a record's. */
 export function titleWords(s: string): string[] {
   return fold(s).match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -193,9 +204,10 @@ export function titleHypotheses(citation: string, max = 3): string[] {
   s = s.replace(/\bhttps?:\/\/\S+/g, " ¶ ").replace(/\bdoi:\s*\S+/gi, " ¶ ").replace(/\barxiv:\s*\d{4}\.\d{4,5}(v\d+)?/gi, " ¶ ");
   s = s.replace(/\b(available (at|from|online)|dispon[ií]vel em|disponible en|retrieved from|accessed|acesso em|consultado el)\b[^.]*\.?/gi, " ¶ ");
   s = s.replace(/\[[^\]]{0,40}\]/g, " ¶ ").replace(/\.(?=[A-Z][a-z])/g, ". ");
-  // Chinese and Japanese end a part with "．", "。" or an unspaced "."; Russian sets the journal off with "//".
+  // Chinese and Japanese end a part with "．", "。" or an unspaced ".".
   s = s.replace(/[．。.] ?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『《])/gu, " ¶ ").replace(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[．。.] ?/gu, " ¶ ");
-  s = s.replace(/ \/\/ ?(?=[«"]?\p{Script=Cyrillic})/gu, " ¶ ");
+  // Russian and Chinese journals set the journal or proceedings off with "//"; after a colon it is a (broken) URL's.
+  s = s.replace(/(?<!: ?)\/\//g, " ¶ ");
   // Springer-style byline ending in a colon: "Kabsch, W.: A solution...", "Cao, J., Yang, J.: Mechanical...".
   // Only a space separates name parts here: a hyphen is already in the letter class, and listing it twice made a long
   // hyphenated run take exponential time (oxjob #3401).

@@ -8,7 +8,7 @@ import { OpenAlexError, type OpenAlexClient } from "./openalex";
 import { arxivDoi, InvalidIdError, shortId, workPath } from "./ids";
 import { matchFreeText, type FreeTextMatch } from "./references";
 import type { SameWorkAnswer, SameWorkJudge } from "./sameWork";
-import { countWords, extractDoi, extractYear, titleWords, venueCoverage } from "./text";
+import { countWords, extractDoi, extractYear, plainMarks, titleWords, venueCoverage } from "./text";
 
 export type IdKind = "doi" | "pmid" | "pmcid" | "arxiv" | "openalex";
 
@@ -60,9 +60,17 @@ export interface PrintedId {
 /** IDs looked up per reference; any more are only taken out of the text. */
 export const MAX_IDS = 4;
 
-/** A link may write the "/" and what is around the DOI percent-encoded. */
-const DOI = /(?:\b|(?<=%2F|%3D))10\.\d{4,9}(?:\/|%2F)[^\s"'<>“”’«»。，；、）】》]+/gi;
 const OLD_ARXIV = String.raw`[a-z][a-z-]*(?:\.[a-z][a-z-]*)?\/\d{7}`;
+const ARXIV_NUMBER = String.raw`(?:\d{4}\.\d{4,5}|${OLD_ARXIV})`;
+/**
+ * A link may write the "/" and what is around the DOI percent-encoded. An arXiv DOI ends after its number, whatever is
+ * glued to it ("10.48550/arXiv.1612.08220arXiv:https://..."), and may be broken after the "/"; one that a link's ending or
+ * parameters follow is read like any other DOI.
+ */
+const DOI = new RegExp(
+  String.raw`(?:\b|(?<=%2F|%3D))(?:10\.48550\/ ?arxiv\.${ARXIV_NUMBER}(?:v\d+)?(?!\d|v\d|\.pdf|[?#&/%])` +
+  String.raw`|10\.\d{4,9}(?:\/|%2F)[^\s"'<>“”’«»。，；、）】》]+)`, "gi");
+const ARXIV_DOI = new RegExp(String.raw`^10\.48550\/arxiv\.(${ARXIV_NUMBER})(?:v\d+)?$`, "i");
 /** IDs other than DOIs as references print them, URL forms included; the first group that matched is the ID. Spaces are single by then. */
 const PRINTED: Array<{ type: IdKind; re: RegExp }> = [
   { type: "arxiv", re: new RegExp(String.raw`\barxiv(?:\.org\/(?:abs|pdf)\/|: ?| )(\d{4}\.\d{4,5}|${OLD_ARXIV})(?:v\d+)?(?:\.pdf)?(?: ?\[[a-z.-]{2,20}\])?`, "gi") },
@@ -81,11 +89,16 @@ const BARE: Array<{ type: IdKind; re: RegExp }> = [
   { type: "arxiv", re: new RegExp(String.raw`^(\d{4}\.\d{4,5}|${OLD_ARXIV})(?:v\d+)?$`, "i") },
 ];
 
+/** arXiv's own DOI, which OpenAlex knows a preprint by; an old ID's subject class ("cond-mat.mes-hall") is not part of it. */
+const arxivLookup = (id: string) => `10.48550/arxiv.${id.toLowerCase().replace(/^([a-z-]+)\.[a-z-]+\//, "$1/")}`;
+
 function printedId(type: IdKind, id: string): PrintedId {
   switch (type) {
-    case "doi": return { type, value: id, lookup: id.toLowerCase() };
-    // arXiv's own DOI, which OpenAlex knows it by; an old ID's subject class ("cond-mat.mes-hall") is not part of it.
-    case "arxiv": return { type, value: id, lookup: `10.48550/arxiv.${id.toLowerCase().replace(/^([a-z-]+)\.[a-z-]+\//, "$1/")}` };
+    case "doi": {
+      const arxiv = ARXIV_DOI.exec(id)?.[1];
+      return { type, value: id, lookup: arxiv ? arxivLookup(arxiv) : id.toLowerCase() };
+    }
+    case "arxiv": return { type, value: id, lookup: arxivLookup(id) };
     case "pmid": return { type, value: id, lookup: `pmid:${id}` };
     case "pmcid": return { type, value: `PMC${id}`, lookup: `pmcid:${id}` };
     case "openalex": return { type, value: id.toUpperCase(), lookup: id.toUpperCase() };
@@ -146,7 +159,7 @@ const NOT_WORDS = /(?<!\p{L})(?:doi|pmid|pmcid|arxiv|openalex|preprint|available
  * ("10.1016/j.x.2020.105949"). "arXiv" stays in the text: it tells the matcher that the preprint is the version cited.
  */
 export function splitReference(ref: string): { ids: PrintedId[]; text: string } {
-  let text = ref.replace(/\s+/g, " ").trim();
+  let text = plainMarks(ref).replace(/\s+/g, " ").trim();
   const found: PrintedId[] = [];
   // Each ID leaves with the URL or label around it.
   const take = (re: RegExp, type: IdKind) => {
@@ -164,6 +177,7 @@ export function splitReference(ref: string): { ids: PrintedId[]; text: string } 
         const cut = inUrl ? m[0].search(lead.url.includes("?") ? /[?#&]/ : /[?#]/) : -1;
         id = trimDoi(cut < 0 ? m[0] : m[0].slice(0, cut));
         if (cut < 0) end = m.index + id.length;
+        id = id.replace(" ", "");
         if (inUrl) {
           id = decodeDoi(id) ?? id;
           const shorter = withoutLinkEnding(id);

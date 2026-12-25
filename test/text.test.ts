@@ -52,6 +52,11 @@ describe("text helpers", () => {
   it.each(STYLES)("finds the title in %s", (citation, title) => {
     expect(titleHypotheses(citation)[0]).toBe(title);
   });
+
+  it("ends a title at //, but not at a URL's", () => {
+    expect(guessTitle("Radford A, et al. 2021. Learning transferable visual models//Proceedings of the 38th Conference. 1-15")).toBe("Learning transferable visual models");
+    expect(guessTitle("Fanning C. Reproducing kernel hilbert spaces on diagram groups https: //x.org/a")).toBe("Reproducing kernel hilbert spaces on diagram groups https: //x.org/a");
+  });
   it("keeps the venue as a later guess, never the first", () => {
     const h = titleHypotheses("Livak KJ, Schmittgen TD. Analysis of relative gene expression data using real-time quantitative PCR and the 2(-Delta Delta C(T)) Method. Methods. 2001;25(4):402-8.");
     expect(h[0]).toMatch(/^Analysis of relative gene expression/);

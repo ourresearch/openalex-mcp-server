@@ -147,6 +147,27 @@ describe("splitReference", () => {
     expect(splitReference(`${DEEP_TEXT} ${[1, 2, 3, 4, 5, 6].map((n) => `doi:10.1000/${n}`).join(" ")}`)).toMatchObject({ ids: { length: 4 }, text: DEEP_TEXT });
   });
 
+  it("ends an arXiv DOI after its number, and lists the same number once", () => {
+    const acm = splitReference("Li J. 2017. Representation Erasure. arXiv:1612.08220 (Jan. 2017). 10.48550/arXiv.1612.08220arXiv:https://arXiv.org/abs/1612.08220 [cs.CL].");
+    expect(acm.ids.map((x) => `${x.type}:${x.value}`)).toEqual(["doi:10.48550/arXiv.1612.08220"]);
+    expect(acm.text).not.toMatch(/08220|https/);
+    expect(idsOf("10.48550/arXiv.hep-th/9901001arXiv:hep-th/9901001")).toEqual(["doi:10.48550/arXiv.hep-th/9901001"]);
+    expect(idsOf("10.48550/arXiv.2409.12345v2arXiv:2409.12345")).toEqual(["doi:10.48550/arXiv.2409.12345v2"]);
+    expect(splitReference("10.48550/arXiv.2409.12345v2").ids[0]!.lookup).toBe("10.48550/arxiv.2409.12345");
+    expect(idsOf("10.48550/arXiv.2409.12345 arXiv:2409.54321")).toEqual(["doi:10.48550/arXiv.2409.12345", "arxiv:2409.54321"]);
+    expect(idsOf("DOI: 10.48550/ arXiv.2103.00020")).toEqual(["doi:10.48550/arXiv.2103.00020"]);
+    expect(splitReference(`${DEEP_TEXT} https://doi.org/10.48550/arXiv.2409.12345v2?utm_source=x`)).toMatchObject({ ids: [{ value: "10.48550/arXiv.2409.12345v2" }], text: `${DEEP_TEXT} arXiv` });
+    expect(splitReference("https://doi.org/10.48550/arXiv.2409.12345.pdf").ids[0]!.orElse).toBe("10.48550/arXiv.2409.12345");
+  });
+
+  it("reads full-width marks as plain ones, and none of them into a DOI", () => {
+    const { ids, text } = splitReference("Hu E J， Shen Y， et al. 2021. LoRA： low-rank adaptation//Proceedings of ICLR： 1-15 ［DOI： 10.48550/arXiv.2106.09685］");
+    expect(ids.map((x) => x.value)).toEqual(["10.48550/arXiv.2106.09685"]);
+    expect(text).toMatch(/^Hu E J, Shen Y, et al\. 2021\. LoRA: low-rank adaptation\/\/Proceedings of ICLR: 1-15 \[/);
+    expect(idsOf("（10.1000/1）")).toEqual(["doi:10.1000/1"]);
+    expect(idsOf("doi：10.1000/1，PMID：123；https：//doi.org/10.1000/2［J］")).toEqual(["doi:10.1000/1", "doi:10.1000/2", "pmid:123"]);
+  });
+
   it("takes the IDs out of the text around them", () => {
     expect(splitReference(`${BLAST_TEXT} https://doi.org/10.1016/j.x.2020.105949. PMID: 2231712`).text).toBe(`${BLAST_TEXT} .`);
     expect(splitReference(`${BLAST_TEXT} dx.doi.org/10.1016/j.x.2020.105949?casa_token=a1:b2`).text).toBe(BLAST_TEXT);
@@ -363,6 +384,12 @@ describe("one reference", () => {
       expect([body.results[0].status, body.results[0].match_probability]).toEqual([status, shown]);
       if (shown) expect([body.results[1].status, body.results[1].match_probability]).toEqual([status, shown]);
     }
+  });
+
+  it("finds an English title printed with full-width marks and // before the proceedings, and returns it as sent", async () => {
+    const ref = "LeCun Y， Bengio Y， et al. 2015. Deep learning//Proceedings of the Kelp Conference. Virtual： ACM： 1-15";
+    stub({ finds: (t) => (t.trim() === "deep learning" ? [DEEP] : []) });
+    expect((await check([ref])).body.results[0]).toMatchObject({ raw_reference_string: ref, status: "found", work_id: DEEP.id });
   });
 
   it("finds a title in another script", async () => {
