@@ -153,7 +153,7 @@ export function registerExpertTools(server: McpServer, deps: ExpertDeps) {
           } else {
             const sp = searchParams(query, mode, (args.search_in as SearchIn) ?? "title_abstract_keywords");
             const extra = [...sp.filters];
-            if (country) extra.push(`authorships.institutions.country_code:${country}`);
+            if (country) extra.push(`authorships.countries:${country}`);
             const filter = buildWorkFilter(filterArgs, extra);
             // Years, types, language or a country fill the filter without naming a topic, so test the inputs, not the string.
             const scoped = !!query || !!args.topic_ids?.length || !!args.institution_ids?.length || !!args.funder_ids?.length || !!args.raw_filter?.trim();

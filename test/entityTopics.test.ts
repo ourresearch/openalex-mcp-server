@@ -81,7 +81,7 @@ describe("search_entities ranks institutions and sources by their works on the t
       throw new Error(`unexpected ${path}`);
     });
     const { json } = await call({ entity_type: "institutions", topic_ids: ["T10878"], country: "ke" });
-    expect(get.mock.calls[0]![1].filter).toBe("topics.id:T10878,authorships.institutions.country_code:KE");
+    expect(get.mock.calls[0]![1].filter).toBe("authorships.institutions.country_code:KE,topics.id:T10878");
     expect(get.mock.calls[1]![1].filter).toBe("openalex:I9|I4|I5,country_code:KE");
     expect(json.results.map((r: any) => r.id)).toEqual(["I4", "I5"]);
     expect(json.total_results).toBe(2);

@@ -698,6 +698,8 @@ export function createServer(ctx: ServerContext): McpServer {
           else if (kind === "topics") return fail("country does not apply to topics.");
           else f.push(`country_code:${cc}`);
           if (kind === "sources") wf.push(`primary_location.source.country_code:${cc}`);
+          // the matched institutions' own country here, not authorships.countries: the works only find institutions to rank
+          if (kind === "institutions") wf.push(`authorships.institutions.country_code:${cc}`);
         }
         if (args.type) {
           const type = args.type.trim().toLowerCase().replace(/,/g, " ");
@@ -734,7 +736,7 @@ export function createServer(ctx: ServerContext): McpServer {
           // (institution_ids) and a source's fields; an institution's country or type only helps find the candidates.
           const topicWorks = { any_topic_ids: idList(args.topic_ids), institution_ids: kind === "institutions" ? args.institution_ids : undefined };
           const countFilter = buildWorkFilter(topicWorks, kind === "sources" ? wf : [])!;
-          const worksFilter = buildWorkFilter({ ...topicWorks, countries: kind === "institutions" && cc ? [cc] : undefined }, wf)!;
+          const worksFilter = buildWorkFilter(topicWorks, wf)!;
           // Without a name, relevance has nothing to rank by: works on the topic.
           const sort = sortKey === "relevance" && !query ? "works_count" : sortKey;
           const r = await rankByTopicWorks(client, { kind: kind as TopicRankKind, topics, worksFilter, countFilter, entityFilters: f, query, sort, limit, page });

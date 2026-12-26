@@ -61,7 +61,7 @@ export const workFilterShape = {
   publisher_ids: z.array(z.string()).optional()
     .describe("OpenAlex publisher IDs (e.g. P4310319908). Includes the publisher's imprints and sub-publishers (Springer Nature includes Springer and BMC)."),
   countries: z.array(z.string().length(2)).optional()
-    .describe("ISO-3166 alpha-2 country codes of author institutions (OR), e.g. [\"US\",\"GB\"]. Not supported with semantic search."),
+    .describe("ISO-3166 alpha-2 country codes of the authors' affiliations (OR), e.g. [\"US\",\"GB\"]. Not supported with semantic search."),
   language: z.string().length(2).optional()
     .describe("ISO-639-1 language code, e.g. \"en\"."),
   core_sources_only: z.boolean().optional()
@@ -108,7 +108,7 @@ export function buildWorkFilter(args: WorkFilterArgs, extra: string[] = []): str
   if (kw.length) parts.push(`keywords.id:${kw.join("|")}`);
   const f = joinIds(args.funder_ids); if (f) parts.push(`funders.id:${f}`);
   const p = joinIds(args.publisher_ids); if (p) parts.push(`primary_location.source.host_organization_lineage:${p}`);
-  if (args.countries?.length) parts.push(`authorships.institutions.country_code:${args.countries.map((c) => c.toUpperCase()).join("|")}`);
+  if (args.countries?.length) parts.push(`authorships.countries:${args.countries.map((c) => c.toUpperCase()).join("|")}`);
   if (args.language) parts.push(`language:${args.language.toLowerCase()}`);
   if (args.core_sources_only) parts.push("primary_location.source.is_core:true");
   // A switch, not a type enum (oxjob #2437): the negation keeps every work with no declared software-agent author,

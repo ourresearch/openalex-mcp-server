@@ -119,7 +119,7 @@ describe("buildWorkFilter", () => {
       raw_filter: "has_abstract:true",
     });
     expect(f).toBe(
-      "type:article|review,is_oa:true,cited_by_count:>99,authorships.author.id:A1|A2,authorships.institutions.country_code:US|GB,has_abstract:true"
+      "type:article|review,is_oa:true,cited_by_count:>99,authorships.author.id:A1|A2,authorships.countries:US|GB,has_abstract:true"
     );
   });
   it("topic_ids is the primary topic (as OQL and group_by); any_topic_ids is any of them (oxjob #1885)", () => {
