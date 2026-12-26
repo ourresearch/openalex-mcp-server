@@ -47,6 +47,8 @@ Corpus: default = curated core (~300M works; ~332M with include_parts=true, whic
 ```
 content.openalex.org/works/{id}.pdf - Download PDFs ($0.01 each)
 /text/keywords?title=...&abstract=... - OpenAlex keywords (and /text/topics) for any text; use them to pick keywords.id filters ($0.01 each)
+POST /references/check {"references": ["<reference as printed>", ...]} - Check 1-100 references: found | uncertain | not_found,
+        wrong DOIs, retracted works ($0.001 a reference; needs a key). not_found = not in OpenAlex, never proof it's made up
 ```
 
 Collections: the user's named lists of entities of any one type, usable as a filter value (the user's own personal key, no credits; see [Collections](/api/collections/) and [recipes](/how-to/collections/)). A collection's `id` is `https://openalex.org/collections/col_xxx`; the short `col_xxx` works anywhere:

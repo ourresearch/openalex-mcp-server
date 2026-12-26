@@ -13,15 +13,15 @@
   },
   "api_quick_reference": {
     "url": "https://help.openalex.org/api/llm-quick-reference/",
-    "sha": "71ff953dc19c0b00",
-    "fetched_at": "2026-12-16",
-    "bytes": 13278
+    "sha": "9c9c14c895aa4ba7",
+    "fetched_at": "2026-12-26",
+    "bytes": 13531
   },
   "fixing_authors": {
     "url": "https://help.openalex.org/access/fixing-errors/authors/",
-    "sha": "dd878b5f11badc94",
-    "fetched_at": "2026-12-24",
-    "bytes": 8034
+    "sha": "15cd0eaca69cf474",
+    "fetched_at": "2026-12-26",
+    "bytes": 8180
   },
   "author_curation": {
     "url": "https://help.openalex.org/api/author-curation/",
