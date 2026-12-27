@@ -50,10 +50,10 @@ export const DOCS: Record<string, { title: string; text: string; url: string }> 
 export const SERVER_NAME = "openalex";
 export const SERVER_VERSION = "0.5.0";
 
-const INSTRUCTIONS_BASE = `OpenAlex is a free, open index of the world's scholarly research: 250M+ works (papers, books, datasets, preprints) with citations, about 100 million author profiles, and every journal, institution, funder and topic they connect to. Data is CC0.
+const INSTRUCTIONS_BASE = `OpenAlex is a free, open index of the world's scholarly research: 300 million works (papers, books, datasets, preprints) with citations, about 100 million author profiles, and every journal, institution, funder and topic they connect to. Data is CC0.
 
 Tools:
-- search_works: find papers. Either fill the structured parameters (query + filters) or pass an OQL query for anything complex. By default a query matches titles, abstracts and the keywords its phrases name. preview=true returns just the count and a sample so a query can be tuned cheaply before running it.
+- search_works: find papers. Either fill the structured parameters (query + filters) or pass an OQL query for anything complex. By default a query matches titles, abstracts and the keywords its phrases name. For a need you would describe in a sentence, pass queries: 8 to 10 keyword wordings of it, run as one search. Search as much as the question needs, several searches at once: OpenAlex lines them up, so there is no need to hold back or wait between them. preview=true returns just the count and a sample so a query can be tuned cheaply before running it.
 - get_work: full record for one paper by OpenAlex ID, DOI, arXiv id, PMID or PMCID, with the reviews linked to it. Free (a work with reviews adds two list calls, $0.0002).
 - read_reviews: the reviews linked to a work, with the text of each open one, so you can weigh a paper with its reviews.
 - resolve_references: check a list of citations (DOIs, PMIDs, or free-text references) against OpenAlex; reports whether each exists and what it matched. Use it to verify bibliographies.
@@ -274,12 +274,16 @@ export function createServer(ctx: ServerContext): McpServer {
         "mode=\"keyword\" (default) supports Boolean syntax: AND, OR, NOT, \"quoted phrases\", parentheses. " +
         "By default it searches titles, abstracts and keywords: a phrase in the query that names an OpenAlex keyword also matches works carrying that keyword (search_in to change). " +
         "Relevance-sorted results are reranked by default: the top 100 are reordered by how well each work answers the query, so the first results are the most on-topic ones and rerank_score says how sure the reranker is (rerank=false to turn it off). " +
-        "mode=\"semantic\" matches by meaning and is best for descriptive or long queries (up to 2,000 characters; max 50 results; no min_citations/countries filters). " +
+        "Looking for papers on a need you would describe in a sentence? Use `queries`, not one long query: 8 to 10 different keyword wordings of that one need, in one call. They run as ONE search at the price of one: a work matches any of them, and the best come back first. " +
+        "Write each wording as 2 or 3 concepts joined by AND, each concept an OR group of the synonyms, abbreviations and spellings papers use for it, e.g. (armadillo OR Dasypus) AND (leprosy OR \"Hansen's disease\" OR \"Mycobacterium leprae\"). Vary them so that each catches papers the others miss: the specialist's terms, a neighbouring field's terms, a narrower one, a broader one with a concept dropped. No wildcards. " +
+        "Never put a sentence in a keyword query: every word has to match, so it finds nothing. " +
+        "mode=\"semantic\" matches a sentence by meaning (max 50 results; no min_citations/countries filters). `queries` finds more of the right papers, so use semantic only when `queries` came back thin. " +
+        "Then look at what came back and search again with the words the good papers use, or for each part of the need on its own; send those searches together. " +
         "mode=\"exact\" matches words without stemming. " +
         "Omit query to list works by filters alone (e.g. everything by an author, institution or funder). " +
         "For anything the structured parameters can't express (nested Boolean groups across fields, exclusions, proximity, exact phrases, wildcards) pass an OQL query in `oql` instead; the OQL reference is in the server instructions and at https://help.openalex.org/access/oql/. " +
         "Set preview=true to get only the result count, the canonical OQL and a small sample, which is the cheap way to tune a query before running it. " +
-        "Every response includes the canonical OQL and a reproduce_url. " +
+        "Every response includes a reproduce_url, and the canonical OQL unless it is very long. " +
         "min_reviews=1 keeps works with at least one linked review (OQL: reviewed by count > 0); read_reviews then gives their text. " +
         "Returns compact records: title, year, authors (first 5), venue, citations, reviews (reviewed_by_count, when any), FWCI, open-access link, primary topic, truncated abstract. Use get_work for a full record.",
       inputSchema: {
