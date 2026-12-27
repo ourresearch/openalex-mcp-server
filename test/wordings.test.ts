@@ -57,8 +57,8 @@ describe("joinWordings", () => {
   });
 });
 
-async function connect(oql = "get works about kelp") {
-  const get = vi.fn(async (_path: string, _params: any = {}) => ({ meta: { count: 1, page: 1, per_page: 25, reranked: true, x_query: { oql } }, results: [] }));
+async function connect(oql = "get works about kelp", results: any[] = []) {
+  const get = vi.fn(async (_path: string, params: any = {}) => ({ meta: { count: 1, page: 1, per_page: 25, reranked: params.rerank === "true", x_query: { oql } }, results }));
   const client: any = { creditsUsed: 0, budgetNote: () => null, get };
   const server = createServer({ client, users: null, account: null } as any);
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -73,9 +73,9 @@ async function connect(oql = "get works about kelp") {
 }
 
 describe("search_works queries", () => {
-  it("sends one reranked search and answers with counts, not the joined text", async () => {
+  it("with a limit, sends one reranked search and answers with counts, not the joined text", async () => {
     const { call, get } = await connect();
-    const { body, text } = await call({ queries: ["kelp AND urchin", "seaweed grazing", "kelp AND"], from_year: 2020 });
+    const { body, text } = await call({ queries: ["kelp AND urchin", "seaweed grazing", "kelp AND"], from_year: 2020, limit: 25 });
     expect(get).toHaveBeenCalledTimes(1);
     expect(get.mock.calls[0]![1]).toMatchObject({
       filter: "title_abstract_keywords.search:(kelp AND urchin) OR (seaweed grazing),publication_year:>2019",
@@ -84,6 +84,43 @@ describe("search_works queries", () => {
     expect(body).toMatchObject({ queries_used: 2, queries_dropped: [{ wording: "kelp AND", why: "ends with an operator" }], filter: "publication_year:>2019", reranked: true, oql: "get works about kelp" });
     expect("query" in body).toBe(false);
     expect(text).not.toContain("seaweed grazing");
+  });
+  it("alone, returns up to 200 titles in the API's order, not reranked, and all of them fit", async () => {
+    const works = Array.from({ length: 200 }, (_, i) => ({ id: `https://openalex.org/W${1000 + i}`, display_name: i === 1 ? "Short" : "kelp ".repeat(100), publication_year: i === 2 ? null : 2020, is_retracted: i === 3 }));
+    const { call, get } = await connect("get works about kelp", works);
+    const { body } = await call({ queries: ["kelp AND urchin", "seaweed grazing", "kelp AND"], from_year: 2020 });
+    expect(get).toHaveBeenCalledTimes(1);
+    const sent = get.mock.calls[0]![1];
+    expect(sent).toMatchObject({ sort: "relevance_score:desc", per_page: 200, page: 1 });
+    expect("rerank" in sent).toBe(false);
+    expect(sent.select).not.toMatch(/abstract|authorships/);
+    expect(body).toMatchObject({ queries_used: 2, returned: 200, filter: "publication_year:>2019", list_note: expect.stringContaining("not ranked by a model") });
+    expect(body.queries_dropped).toHaveLength(1);
+    expect(body.reproduce_url).toBeTruthy();
+    for (const k of ["next_page", "truncation_note", "reranked", "rerank_note"]) expect(k in body).toBe(false);
+    expect(body.results).toHaveLength(200);
+    expect(body.results[1]).toBe("W1001 | Short (2020)");
+    expect(body.results[2]).toMatch(/^W1002 \| kelp .*…$/);
+    expect(body.results[2].length).toBeLessThanOrEqual(210);
+    expect(body.results[3]).toMatch(/\(2020\) \[RETRACTED\]$/);
+  });
+  it("keeps full records when the caller asks for a count, a page, the reranker, abstracts, a preview or another sort", async () => {
+    const queries = ["kelp", "seaweed"];
+    for (const [args, sent] of [
+      [{ limit: 10 }, { per_page: 10, rerank: "true" }],
+      [{ page: 2 }, { per_page: 25, page: 2, rerank: "true" }],
+      [{ rerank: true }, { per_page: 25, rerank: "true" }],
+      [{ rerank: false }, { per_page: 25 }],
+      [{ include_abstracts: true }, { per_page: 25, rerank: "true" }],
+      [{ preview: true }, { per_page: 10, rerank: "true" }],
+      [{ sort: "cited_by_count" }, { per_page: 25, sort: "cited_by_count:desc" }],
+    ] as Array<[any, any]>) {
+      const { call, get } = await connect("get works about kelp", [{ id: "https://openalex.org/W1", display_name: "Kelp" }]);
+      const { body } = await call({ queries, ...args });
+      expect(get.mock.calls[0]![1]).toMatchObject(sent);
+      expect(body.results[0]).toMatchObject({ title: "Kelp" });
+      expect("list_note" in body).toBe(false);
+    }
   });
   it("keeps query's own default limit and echo", async () => {
     const { call, get } = await connect("x".repeat(2000));

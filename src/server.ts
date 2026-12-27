@@ -6,7 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { OpenAlexClient, OpenAlexError, type ListResponse } from "./openalex";
 import { workPath, entityPath, shortId, idList, type EntityType } from "./ids";
-import { shapeWork, shapeEntity, serializeWithinBudget, compact, RETRACTION_WARNING, PULLED_WARNING } from "./shape";
+import { shapeWork, shapeEntity, serializeWithinBudget, compact, truncate, RETRACTION_WARNING, PULLED_WARNING } from "./shape";
 import {
   workFilterShape, buildWorkFilter, assertSemanticCompatible, GROUP_BY_FIELDS, type GroupByKey,
   pulledShape, pulledChoice, pulledView,
@@ -53,7 +53,7 @@ export const SERVER_VERSION = "0.5.0";
 const INSTRUCTIONS_BASE = `OpenAlex is a free, open index of the world's scholarly research: 300 million works (papers, books, datasets, preprints) with citations, about 100 million author profiles, and every journal, institution, funder and topic they connect to. Data is CC0.
 
 Tools:
-- search_works: find papers. Either fill the structured parameters (query + filters) or pass an OQL query for anything complex. By default a query matches titles, abstracts and the keywords its phrases name. For a need you would describe in a sentence, pass queries: 8 to 10 keyword wordings of it, run as one search. Search as much as the question needs, several searches at once: OpenAlex lines them up, so there is no need to hold back or wait between them. preview=true returns just the count and a sample so a query can be tuned cheaply before running it.
+- search_works: find papers. Either fill the structured parameters (query + filters) or pass an OQL query for anything complex. By default a query matches titles, abstracts and the keywords its phrases name. For a need you would describe in a sentence, pass queries: 8 to 10 keyword wordings of it, run as one search that returns up to 200 titles in rough order: read them all, choose, then get_work the ones you chose for abstracts and authors. Search as much as the question needs, several searches at once: OpenAlex lines them up, so there is no need to hold back or wait between them. preview=true returns just the count and a sample so a query can be tuned cheaply before running it.
 - get_work: full record for one paper by OpenAlex ID, DOI, arXiv id, PMID or PMCID, with the reviews linked to it. Free (a work with reviews adds two list calls, $0.0002).
 - read_reviews: the reviews linked to a work, with the text of each open one, so you can weigh a paper with its reviews.
 - resolve_references: check a list of citations (DOIs, PMIDs, or free-text references) against OpenAlex; reports whether each exists and what it matched. Use it to verify bibliographies.
@@ -199,6 +199,14 @@ const PREVIEW_SELECT = ["id", "doi", "display_name", "publication_year", "type",
  * work answers the query. On by default here; reported back as `reranked`. A 400 naming rerank (e.g. an OQL query
  * whose only search is semantic) retries once without it. */
 const RERANK_NOTE = "Relevance order is reranked: the top 100 are reordered by how well each work answers the query (rerank_score = the model's probability that it's a relevant result); result 101 onward keeps the normal relevance order.";
+/** `queries` with nothing else asked returns a long list of titles for the caller to choose from, not reranked: on real
+ * searches Claude picked as good a best 10 from it as from reranked records, at half the price (oxjob #2866). */
+const PILE_SIZE = 200;
+const PILE_SELECT = ["id", "display_name", "publication_year", "is_retracted", "is_pulled"];
+const PILE_NOTE = "Titles in rough relevance order, not ranked by a model: good works can sit anywhere in the list. Read all of it, choose the ones that fit, then fetch their details (abstract, authors) with get_work.";
+/** One work of that list: `W123 | Title (2020)`. */
+const pileLine = (w: any) =>
+  `${shortId(w.id)} | ${truncate(w.display_name, 200) ?? "(untitled)"}${w.publication_year ? ` (${w.publication_year})` : ""}${w.is_retracted ? " [RETRACTED]" : w.is_pulled ? " [WITHDRAWN]" : ""}`;
 const isRerankError = (e: any) => e instanceof OpenAlexError && e.status === 400 && /rerank/i.test(e.message ?? "");
 
 const pct = (part: number, whole: number) => (whole > 0 ? Number(((100 * part) / whole).toFixed(1)) : null);
@@ -273,8 +281,9 @@ export function createServer(ctx: ServerContext): McpServer {
         "Search OpenAlex for scholarly works (papers, preprints, books, datasets). " +
         "mode=\"keyword\" (default) supports Boolean syntax: AND, OR, NOT, \"quoted phrases\", parentheses. " +
         "By default it searches titles, abstracts and keywords: a phrase in the query that names an OpenAlex keyword also matches works carrying that keyword (search_in to change). " +
-        "Relevance-sorted results are reranked by default: the top 100 are reordered by how well each work answers the query, so the first results are the most on-topic ones and rerank_score says how sure the reranker is (rerank=false to turn it off). " +
-        "Looking for papers on a need you would describe in a sentence? Use `queries`, not one long query: 8 to 10 different keyword wordings of that one need, in one call. They run as ONE search at the price of one: a work matches any of them, and the best come back first. " +
+        "Relevance-sorted results are reranked by default (not the title list `queries` returns): the top 100 are reordered by how well each work answers the query, so the first results are the most on-topic ones and rerank_score says how sure the reranker is (rerank=false to turn it off). " +
+        "Looking for papers on a need you would describe in a sentence? Use `queries`, not one long query: 8 to 10 different keyword wordings of that one need, in one call. They run as ONE search at the price of one: a work matches any of them. " +
+        `\`queries\` returns up to ${PILE_SIZE} titles (id, title, year) in rough relevance order, not ranked by a model: read the whole list, choose the ones that fit, then fetch their details (abstract, authors) with get_work. For fewer, fuller, reranked records instead, pass rerank=true or a limit. ` +
         "Write each wording as 2 or 3 concepts joined by AND, each concept an OR group of the synonyms, abbreviations and spellings papers use for it, e.g. (armadillo OR Dasypus) AND (leprosy OR \"Hansen's disease\" OR \"Mycobacterium leprae\"). Vary them so that each catches papers the others miss: the specialist's terms, a neighbouring field's terms, a narrower one, a broader one with a concept dropped. No wildcards. " +
         "Never put a sentence in a keyword query: every word has to match, so it finds nothing. " +
         "mode=\"semantic\" matches a sentence by meaning (max 50 results; no min_citations/countries filters). `queries` finds more of the right papers, so use semantic only when `queries` came back thin. " +
@@ -285,20 +294,20 @@ export function createServer(ctx: ServerContext): McpServer {
         "Set preview=true to get only the result count, the canonical OQL and a small sample, which is the cheap way to tune a query before running it. " +
         "Every response includes a reproduce_url, and the canonical OQL unless it is very long. " +
         "min_reviews=1 keeps works with at least one linked review (OQL: reviewed by count > 0); read_reviews then gives their text. " +
-        "Returns compact records: title, year, authors (first 5), venue, citations, reviews (reviewed_by_count, when any), FWCI, open-access link, primary topic, truncated abstract. Use get_work for a full record.",
+        "Otherwise returns compact records: title, year, authors (first 5), venue, citations, reviews (reviewed_by_count, when any), FWCI, open-access link, primary topic, truncated abstract. Use get_work for a full record.",
       inputSchema: {
         oql: z.string().max(20000).optional().describe("An OQL query, e.g. works where title-abstract-keywords has ((vaping or \"vape*\" or \"electronic cigarette*\") and (youth or \"adolescen*\")) and published since 2018. A bare where-clause is accepted. Mutually exclusive with query and the structured filters."),
         preview: z.boolean().optional().describe("Return only total_results, canonical OQL and a sample of preview_limit works (no abstracts). Use while tuning a query."),
         preview_limit: z.number().int().min(1).max(25).optional().describe("Sample size for preview. Default 10."),
         preview_sample: z.enum(["top", "random"]).optional().describe("Preview sample: top = highest-ranked (default); random = a random draw from the whole result set, better for judging precision."),
         query: z.string().max(2000).optional().describe("Search text. Keyword mode supports Boolean operators."),
-        queries: z.array(z.string().max(500)).min(2).max(12).optional().describe("Several keyword wordings of the SAME need, 2-12, run as one search for the price of one: a work matching any wording is found, and the results are ranked together. Vary the terms between wordings (synonyms, technical and everyday names, broader and narrower); each may use AND, OR, NOT, \"quoted phrases\" and parentheses, no wildcards (words are stemmed). Use instead of query or oql, in keyword mode only; the filters, sort and paging work as with query. Default limit 25."),
+        queries: z.array(z.string().max(500)).min(2).max(12).optional().describe("Several keyword wordings of the SAME need, 2-12, run as one search for the price of one: a work matching any wording is found, and up to 200 titles come back in one list. Vary the terms between wordings (synonyms, technical and everyday names, broader and narrower); each may use AND, OR, NOT, \"quoted phrases\" and parentheses, no wildcards (words are stemmed). Use instead of query or oql, in keyword mode only; the filters and sort work as with query. With limit, page or rerank it returns full records instead of titles, 25 by default."),
         mode: modeSchema,
         search_in: searchInSchema,
         sort: z.enum(["relevance", "cited_by_count", "publication_date", "fwci"]).optional()
           .describe("Sort order, descending. Default: relevance when there is a query, otherwise cited_by_count. Semantic mode takes relevance only."),
-        rerank: z.boolean().optional().describe("Relevance-sorted searches are reranked by default: the top 100 results are reordered by how well each work answers the query, so the first page holds the most on-topic works. Result 101 onward keeps the normal relevance order, and pages never repeat or skip a work. Costs twice a plain search. false = plain relevance order. Ignored for other sorts and semantic mode."),
-        limit: z.number().int().min(1).max(50).optional().describe("Results per page, 1-50. Default 15."),
+        rerank: z.boolean().optional().describe("Relevance-sorted searches are reranked by default, except `queries`, which returns a title list unless this is set: the top 100 results are reordered by how well each work answers the query, so the first page holds the most on-topic works. Result 101 onward keeps the normal relevance order, and pages never repeat or skip a work. Costs twice a plain search. false = plain relevance order. Ignored for other sorts and semantic mode."),
+        limit: z.number().int().min(1).max(50).optional().describe("Results per page, 1-50. Default 15 (queries: leave out to get the list of up to 200 titles)."),
         page: z.number().int().min(1).max(200).optional().describe("Page number. Default 1."),
         include_abstracts: z.boolean().optional().describe("Include a truncated abstract per result. Default true."),
         for_author: z.string().max(300).optional().describe("Profile-curation audit view: an author ID (A…). Each result then carries this_authorship (the byline belonging to that author, with raw affiliations and raw ORCID, or the byline that best matches the author's name on works not yet attributed) plus coauthors; page 1 carries a summary of the profile. Typically used with author_ids=[same id] to list the profile's works, or with author_ids=[a duplicate profile] to review its works for merging."),
@@ -421,13 +430,16 @@ export function createServer(ctx: ServerContext): McpServer {
         const pulled = pulledView(includePulled, filter);
         const sortKey = args.sort ?? (query ? "relevance" : "cited_by_count");
         const sort = sortKey === "relevance" ? (query ? "relevance_score:desc" : "cited_by_count:desc") : `${sortKey}:desc`;
+        // any argument that asks for particular records keeps them: a count, a page, the reranker, abstracts, a preview, the audit view
+        const pile = !!joined && sortKey === "relevance" && !preview && !audit
+          && [args.limit, args.page, args.rerank, args.include_abstracts].every((v) => v === undefined);
         const params: Record<string, any> = {
           ...sp.params,
           filter,
           ...pulled.params,
-          per_page: preview ? previewLimit : Math.min(args.limit ?? (joined ? 25 : 15), 50),
+          per_page: pile ? PILE_SIZE : preview ? previewLimit : Math.min(args.limit ?? (joined ? 25 : 15), 50),
           page: args.page ?? 1,
-          select: (preview ? PREVIEW_SELECT : [...LIST_SELECT, ...(args.include_abstracts === false ? [] : ["abstract_inverted_index"])]).join(","),
+          select: (pile ? PILE_SELECT : preview ? PREVIEW_SELECT : [...LIST_SELECT, ...(args.include_abstracts === false ? [] : ["abstract_inverted_index"])]).join(","),
         };
         let totalCount: Promise<ListResponse> | undefined;
         if (previewRandom && mode !== "semantic") {
@@ -436,7 +448,7 @@ export function createServer(ctx: ServerContext): McpServer {
           params.seed = Math.floor(Math.random() * 1e9);
         } else if (!(mode === "semantic" && sortKey === "relevance")) {
           params.sort = sort;
-          if (sort === "relevance_score:desc" && mode !== "semantic" && args.rerank !== false) params.rerank = "true";
+          if (sort === "relevance_score:desc" && mode !== "semantic" && args.rerank !== false && !pile) params.rerank = "true";
         }
         let data: ListResponse;
         try {
@@ -448,14 +460,17 @@ export function createServer(ctx: ServerContext): McpServer {
         }
         const reranked = (data.meta as any)?.reranked === true;
         if (totalCount) data.meta.count = (await totalCount).meta.count;
-        const results = data.results.map((w) => decorate(shapeWork(w, { abstractChars: preview || args.include_abstracts === false ? 0 : 500, maxAuthors: preview ? 1 : 5 }), w));
+        const results = pile ? data.results.map(pileLine) : data.results.map((w) => decorate(shapeWork(w, { abstractChars: preview || args.include_abstracts === false ? 0 : 500, maxAuthors: preview ? 1 : 5 }), w));
         return ok(compact({
           preview: preview || null,
           sample_basis: preview ? (previewRandom ? `random ${results.length} of all matches` : `top ${results.length} by ${sortKey}${reranked ? " (reranked)" : ""}`) : null,
           reranked: params.rerank ? reranked : undefined,
           rerank_note: reranked && (args.page ?? 1) === 1 ? RERANK_NOTE : undefined,
           ...queryEcho(data, pulled.include, joined ? MAX_JOINED_OQL_ECHO : undefined),
+          list_note: pile ? PILE_NOTE : undefined,
           ...pagingInfo(data.meta, results.length),
+          // page 2 would be 25 full records, not the next 200 titles
+          ...(pile ? { next_page: null } : {}),
           profile: audit?.summary,
           // the joined search is long and the caller wrote it: say how many wordings ran, never echo it (oxjob #2866)
           ...(joined ? {
