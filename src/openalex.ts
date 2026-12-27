@@ -20,7 +20,7 @@ export interface OpenAlexClientOptions {
    * default flips (oxjob #1555), for local runs and the smoke. Unset in production.
    */
   oqlStyle?: string;
-  /** How many times a request refused by a per-second limit is sent again. Default 1. */
+  /** How many times a request refused by a per-second limit (PER_SECOND_REASONS) is sent again. Default 1. */
   rateRetries?: number;
   /**
    * Send each get() as POST /private-request with its path and query in the body, so text we mustn't keep stays out of
@@ -61,6 +61,13 @@ export class OpenAlexError extends Error {
     this.name = "OpenAlexError";
   }
 }
+
+/**
+ * The API's own names for its per-second limits. Only these get `rateRetries`: a second later the same request is
+ * welcome. Limits that ration on purpose (a new account's pace, semantic search under heavy load) keep the one retry,
+ * or none when they ask for a longer wait (oxjob #1686).
+ */
+const PER_SECOND_REASONS = new Set(["requests_per_second", "semantic_search", "broad_boolean_query", "wide_or_filter"]);
 
 export type Params = Record<string, string | number | boolean | undefined | null>;
 
@@ -138,8 +145,10 @@ export class OpenAlexClient {
       try {
         return await send();
       } catch (e) {
-        if (!(e instanceof OpenAlexError && e.transient) || tried >= (e.status === 429 ? this.rateRetries : 1)) throw e;
-        const spread = e.status === 429 && this.rateRetries > 1 ? Math.random() * 1000 * (tried + 1) : 200;
+        if (!(e instanceof OpenAlexError && e.transient)) throw e;
+        const tries = PER_SECOND_REASONS.has(e.body?.reason) ? this.rateRetries : 1;
+        if (tried >= tries) throw e;
+        const spread = tries > 1 ? Math.random() * 1000 * (tried + 1) : 200;
         await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000 + spread)));
       }
     }
@@ -253,7 +262,12 @@ export class OpenAlexClient {
     if (res.status === 429) {
       const retry = Number(res.headers.get("retry-after") ?? body?.retryAfter ?? this.lastBudget.resetSeconds ?? 0);
       if (retry > 0 && retry <= 3) {
-        throw new OpenAlexError(apiMessage ?? "OpenAlex rate limit hit; retry shortly.", 429, retry, true);
+        throw new OpenAlexError(apiMessage ?? "OpenAlex rate limit hit; retry shortly.", 429, retry, true, body);
+      }
+      // Only `daily_budget` means the day's budget is gone. A new account's pace and semantic search under heavy load ask
+      // for a longer wait with plenty of budget left, so say what the API said. (No reason and a long wait: a day's budget.)
+      if (apiMessage && (body?.reason ? body.reason !== "daily_budget" : retry > 0 && retry <= 600)) {
+        throw new OpenAlexError(apiMessage + keywordHint(url, apiMessage), 429, retry || undefined, false, body);
       }
       const who = `${capitalize(this.keyLabel)} has used up its daily OpenAlex budget`;
       const when = resetPhrase(retry > 0 ? retry : this.lastBudget.resetSeconds);
@@ -301,8 +315,19 @@ export class OpenAlexClient {
         504, 1, true
       );
     }
+    if (res.status === 503 && apiMessage && keywordHint(url, apiMessage)) {
+      // Semantic search is paused, for a minute or more: another try now would only be refused again.
+      throw new OpenAlexError(apiMessage + keywordHint(url, apiMessage), 503, Number(res.headers.get("retry-after")) || undefined, false, body);
+    }
     throw new OpenAlexError(`OpenAlex returned HTTP ${res.status}${apiMessage ? `: ${apiMessage}` : ""}. Retry in a moment.`, res.status, undefined, res.status >= 500);
   }
+}
+
+/** The way on when the API rations or pauses semantic search under heavy load: keyword search is never rationed for a key. */
+function keywordHint(url: string, apiMessage: string): string {
+  return url.includes("search.semantic=") && /^Semantic search is under heavy load/.test(apiMessage)
+    ? " Keyword search is not affected: for results now, run this search again as a keyword search (2-5 key terms work best)."
+    : "";
 }
 
 /** Read at most maxBytes of a body as UTF-8 text, cancelling the rest (oxjob #2540: stored and fetched review text). */

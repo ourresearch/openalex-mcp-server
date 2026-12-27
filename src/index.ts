@@ -31,6 +31,7 @@ import {
 /**
  * An assistant sends several searches in the same second, and the API takes one semantic or long Boolean search a second per
  * account, so all but the first are refused. A single retry sends them back together, to be refused again (oxjob #4114).
+ * Per-second limits only (PER_SECOND_REASONS in openalex.ts): what the API rations on purpose is not asked more often.
  */
 const USER_RATE_RETRIES = 4;
 

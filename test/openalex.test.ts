@@ -64,15 +64,15 @@ describe("OpenAlexClient", () => {
 
 describe("a per-second limit (oxjob #3401)", () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
-  const refusedTimes = (n: number, status = 429) => {
+  const refusedTimes = (n: number, status = 429, reason: string | undefined = "broad_boolean_query") => {
     let sent = 0;
     const at: number[] = [];
-    vi.stubGlobal("fetch", vi.fn(async () => { at.push(Date.now()); return ++sent <= n ? jsonResponse(status, { message: "slow down" }, { "retry-after": "1" }) : jsonResponse(200, { ok: true }); }));
+    vi.stubGlobal("fetch", vi.fn(async () => { at.push(Date.now()); return ++sent <= n ? jsonResponse(status, { message: "slow down", reason }, { "retry-after": "1" }) : jsonResponse(200, { ok: true }); }));
     return at;
   };
-  const run = async (n: number, opts = {}, status = 429) => {
+  const run = async (n: number, opts = {}, status = 429, reason?: string) => {
     vi.useFakeTimers();
-    const at = refusedTimes(n, status);
+    const at = refusedTimes(n, status, reason);
     const done = new OpenAlexClient({ apiKey: "k", ...opts }).get("/works").then(() => "ok", (e) => e.status);
     await vi.runAllTimersAsync();
     return { answer: await done, at };
@@ -92,6 +92,41 @@ describe("a per-second limit (oxjob #3401)", () => {
   });
   it("rateRetries changes nothing for a server error: one more try", async () => {
     expect(await run(2, { rateRetries: 4 }, 503).then((r) => [r.answer, r.at.length])).toEqual([503, 2]);
+  });
+  it.each(["requests_per_second", "semantic_search", "broad_boolean_query", "wide_or_filter"])("%s gets every try", async (reason) => {
+    expect(await run(4, { rateRetries: 4 }, 429, reason).then((r) => [r.answer, r.at.length])).toEqual(["ok", 5]);
+  });
+  it("a new account's pace rations on purpose: one more try, whatever rateRetries says (oxjob #1686)", async () => {
+    expect(await run(2, { rateRetries: 4 }, 429, "first_dollar").then((r) => [r.answer, r.at.length])).toEqual([429, 2]);
+  });
+});
+
+describe("refusals that are not the daily budget (oxjob #1686)", () => {
+  const LOAD = "Semantic search is under heavy load, so free and anonymous semantic searches are rationed while it recovers. Please retry in 34s. Nothing was charged. Paid plans are not rationed: https://openalex.org/pricing";
+  const refusal = async (status: number, body: any, retryAfter: string, params: Record<string, string>) => {
+    const fetched = vi.fn(async () => jsonResponse(status, body, { "retry-after": retryAfter }));
+    vi.stubGlobal("fetch", fetched);
+    const c = new OpenAlexClient({ apiKey: "k", keyLabel: "your personal OpenAlex key", rateRetries: 4 });
+    const err = await c.get("/works", params).catch((e) => e);
+    return { err, sent: fetched.mock.calls.length };
+  };
+
+  it.each([[429, "34"], [503, "60"]])("semantic search under heavy load (%i): what the API said, the keyword way on, no second try", async (status, wait) => {
+    const { err, sent } = await refusal(status, { error: "x", message: LOAD, retryAfter: Number(wait) }, wait, { "search.semantic": "soil carbon" });
+    expect(sent).toBe(1);
+    expect(err).toMatchObject({ status, retryAfterSeconds: Number(wait), transient: false });
+    expect(err.message).toContain(LOAD);
+    expect(err.message).toContain("as a keyword search");
+    expect(err.message).not.toContain("daily OpenAlex budget");
+  });
+  it("a new account's pace: the API's own message, no keyword hint", async () => {
+    const { err, sent } = await refusal(429, { message: "New accounts spend their first $1 slowly: retry in 40 seconds.", reason: "first_dollar" }, "40", { search: "kelp" });
+    expect(sent).toBe(1);
+    expect(err.message).toBe("New accounts spend their first $1 slowly: retry in 40 seconds.");
+  });
+  it("daily_budget still says the budget is used up, however short the wait", async () => {
+    const { err } = await refusal(429, { message: "Insufficient budget.", reason: "daily_budget" }, "120", { search: "kelp" });
+    expect(err.message).toMatch(/^Your personal OpenAlex key has used up its daily OpenAlex budget\./);
   });
 });
 
