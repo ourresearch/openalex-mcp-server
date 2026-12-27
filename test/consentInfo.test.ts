@@ -19,6 +19,10 @@ describe("consentInfo", () => {
       .toMatchObject({ client_name: "Claude", verified: true, registration: "cimd", client_id_host: "claude.ai", redirect_host: "claude.ai" });
     expect(consentInfo(req("https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"), "x", 600))
       .toMatchObject({ client_name: "ChatGPT", verified: true, client_id_host: "chatgpt.com" });
+    // our own plugin's callback, by its exact id; another plugin's stays unverified (oxjob #1294)
+    const plugin = (id: string) => consentInfo(req(`https://chatgpt.com/oauth/${id}/client.json`, `https://chatgpt.com/connector/oauth/${id}`), "ChatGPT", 600);
+    expect(plugin("op9kBDaiY97I")).toMatchObject({ client_name: "ChatGPT", verified: true });
+    expect(plugin("someoneElse1")).toMatchObject({ client_name: "ChatGPT", verified: false });
     expect(consentInfo(req("aB3dEfGhIjKlMnOp", "https://claude.com/api/mcp/auth_callback"), "My Claude", 600))
       .toMatchObject({ client_name: "Claude", verified: true, registration: "dcr" });
     expect(consentInfo(req("aB3dEfGhIjKlMnOp", "https://claude.ai/api/mcp/auth_callback/x"), "Claude", 600))

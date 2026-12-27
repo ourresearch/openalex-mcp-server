@@ -24,6 +24,10 @@ const VERIFIED_REDIRECT_URIS: Record<string, string> = {
   "https://claude.ai/api/mcp/auth_callback": "Claude",
   "https://claude.com/api/mcp/auth_callback": "Claude",
   "https://chatgpt.com/connector_platform_oauth_redirect": "ChatGPT",
+  // Our own plugin in ChatGPT's directory (oxjob #1294): ChatGPT gives each plugin whose ZIP names its sign-in URLs its own
+  // callback, https://chatgpt.com/connector/oauth/{id}. List ours by its exact id, never the pattern: anyone can make a
+  // ChatGPT plugin that sends people to our sign-in and the token to their own server, and only the id tells it from ours.
+  "https://chatgpt.com/connector/oauth/op9kBDaiY97I": "ChatGPT",
   // Perplexity's eight, as its client metadata document lists them (https://www.perplexity.ai/.well-known/mcp-client.json,
   // read 2026-12-17). Every host is Perplexity's own (oxjob #1294).
   "https://www.perplexity.ai/rest/connections/oauth_callback": "Perplexity",
