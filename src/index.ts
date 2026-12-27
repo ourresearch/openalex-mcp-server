@@ -28,6 +28,12 @@ import {
   cimdClientIdOf, ensureCimdCached, isVendorCimdUrl, keepLastGood, openCimdCache,
 } from "./cimdLastGood";
 
+/**
+ * An assistant sends several searches in the same second, and the API takes one semantic or long Boolean search a second per
+ * account, so all but the first are refused. A single retry sends them back together, to be refused again (oxjob #4114).
+ */
+const USER_RATE_RETRIES = 4;
+
 export interface Env extends AuthEnv, SentryEnv, RegisterLimitEnv {
   ENVIRONMENT: string;
   OPENALEX_API_BASE: string;
@@ -369,6 +375,7 @@ async function handleMcp(c: any) {
     oqlStyle: env.OQL_STYLE,
     keyLabel: keyLabel(props),
     onUnauthorized: revokeThisGrant,
+    rateRetries: USER_RATE_RETRIES,
   });
   // users-api authenticates the *user's* key only; org-key grants made before #1269 carry no personal key.
   const personalKey = props.personalApiKey ?? (props.keyKind === "personal" ? props.apiKey : undefined);
