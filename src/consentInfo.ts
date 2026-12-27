@@ -36,10 +36,21 @@ const VERIFIED_REDIRECT_URIS: Record<string, string> = {
   "https://testing.perplexity.com/rest/connections/oauth_callback": "Perplexity",
 };
 
+/**
+ * Our own plugin's callback in ChatGPT's directory (oxjob #1294): shown as ChatGPT on the consent page, and nothing more
+ * (destinationKind stays "web", so /oauth/callback keeps its confirm step). OpenAI gives a plugin its own callback,
+ * https://chatgpt.com/connector/oauth/{id}; the draft's page in OpenAI's portal shows ours (read 27 Dec 2026; check it again
+ * once published). Exact id, never the pattern: anyone can make a ChatGPT plugin that sends people to our sign-in and the
+ * token to their own server, and only the id tells it from ours.
+ */
+const OWN_PLUGIN_REDIRECT_URIS: Record<string, string> = {
+  "https://chatgpt.com/connector/oauth/op9kBDaiY97I": "ChatGPT",
+};
+
 export interface ConsentInfo {
   /** The name to show: OpenAlex's own when verified, else the name the client chose for itself (cleaned). */
   client_name: string;
-  /** True only when the code goes to a vendor's exact https callback (VERIFIED_REDIRECT_URIS). */
+  /** True only when the code goes to a vendor's exact https callback (VERIFIED_ or OWN_PLUGIN_REDIRECT_URIS). */
   verified: boolean;
   /** "cimd": the client_id is the URL of the client's own metadata document; "dcr": it registered here. */
   registration: "cimd" | "dcr";
@@ -82,7 +93,7 @@ export function consentInfo(request: AuthRequest, selfChosenName: string, expire
   const u = new URL(request.redirectUri); // validated at /authorize (redirectPolicy.ts)
   const isWeb = u.protocol === "https:" || u.protocol === "http:";
   const redirect_kind: ConsentInfo["redirect_kind"] = !isWeb ? "app" : LOOPBACK_HOSTS.has(u.hostname) ? "loopback" : "web";
-  const verifiedName = VERIFIED_REDIRECT_URIS[request.redirectUri];
+  const verifiedName = VERIFIED_REDIRECT_URIS[request.redirectUri] ?? OWN_PLUGIN_REDIRECT_URIS[request.redirectUri];
   return {
     client_name: verifiedName ?? cleanName(selfChosenName),
     verified: Boolean(verifiedName),
