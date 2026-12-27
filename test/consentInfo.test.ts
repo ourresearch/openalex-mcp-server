@@ -79,7 +79,7 @@ describe("destinationKind (#2323 step 3)", () => {
       ["http://localhost:1/cb", "loopback"], ["http://127.0.0.1:9/cb", "loopback"], ["http://[::1]:9/cb", "loopback"],
       ["cursor://anysphere.cursor-mcp/oauth/callback", "app"], ["com.example.app:/cb", "app"],
       ["https://attacker.example/cb", "web"], ["https://claude.ai/api/mcp/auth_callback?x=1", "web"],
-      ["https://chatgpt.com/other", "web"], ["not a url", "web"],
+      ["https://chatgpt.com/other", "web"], ["https://chatgpt.com/connector/oauth/op9kBDaiY97I", "web"], ["not a url", "web"],
     ]) expect(destinationKind(uri), uri).toBe(kind);
   });
 });
