@@ -241,7 +241,7 @@ export class OpenAlexClient {
           "User-Agent": USER_AGENT,
           Accept: "application/json",
           ...(init.contentType ? { "Content-Type": init.contentType } : {}),
-          ...(this.connectorToken ? { "X-OpenAlex-Connector": this.connectorToken } : {}),
+          ...(this.connectorToken ? { "X-OpenAlex-Connector-Token": this.connectorToken } : {}),
         },
         signal: AbortSignal.timeout(this.timeoutMs),
       });

@@ -204,7 +204,7 @@ describe("connectorToken (oxjob #4119)", () => {
     vi.stubGlobal("fetch", fetchMock);
     await call(new OpenAlexClient({ apiKey: "k", connectorToken }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    return new Headers(fetchMock.mock.calls[0][1].headers).get("X-OpenAlex-Connector");
+    return new Headers(fetchMock.mock.calls[0][1].headers).get("X-OpenAlex-Connector-Token");
   };
 
   it("rides on every API call, GET and POST", async () => {
