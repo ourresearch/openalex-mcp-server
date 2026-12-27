@@ -39,6 +39,8 @@
   // Secrets (set with `wrangler secret put NAME [--env production]`):
   //   OAUTH_EXCHANGE_SECRET - shared with openalex-users-api (Heroku config var of the same name);
   //                           authenticates this Worker at users-api /oauth/exchange.
+  //   CONNECTOR_TOKEN       - shared with openalex-api-proxy (Worker secret of the same name): our calls wait their turn
+  //                           at its per-second limits instead of getting a 429 (oxjob #4119). Optional.
   "env": {
     "production": {
       "name": "openalex-mcp-server-production",

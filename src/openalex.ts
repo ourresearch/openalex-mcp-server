@@ -27,6 +27,11 @@ export interface OpenAlexClientOptions {
    * request logs, which record URLs (oxjob #3401). The API proxy takes it only from accounts it lists. Default false.
    */
   privateRequests?: boolean;
+  /**
+   * The secret that tells the API proxy a call is the connector's, so it waits its turn at the per-second limits instead
+   * of getting a 429 (oxjob #4119). Sent only to baseUrl. Unset = no header.
+   */
+  connectorToken?: string;
 }
 
 export interface Budget {
@@ -92,6 +97,7 @@ export class OpenAlexClient {
   private readonly oqlStyle?: string;
   private readonly rateRetries: number;
   private readonly privateRequests: boolean;
+  private readonly connectorToken?: string;
   /** Credits spent through this client instance (sum of X-RateLimit-Credits-Used). */
   creditsUsed = 0;
   /** Last seen daily budget headers (X-RateLimit-Remaining/Limit/Reset). */
@@ -107,6 +113,7 @@ export class OpenAlexClient {
     this.oqlStyle = opts.oqlStyle || undefined;
     this.rateRetries = opts.rateRetries ?? 1;
     this.privateRequests = opts.privateRequests ?? false;
+    this.connectorToken = opts.connectorToken || undefined;
   }
 
   /**
@@ -234,6 +241,7 @@ export class OpenAlexClient {
           "User-Agent": USER_AGENT,
           Accept: "application/json",
           ...(init.contentType ? { "Content-Type": init.contentType } : {}),
+          ...(this.connectorToken ? { "X-OpenAlex-Connector": this.connectorToken } : {}),
         },
         signal: AbortSignal.timeout(this.timeoutMs),
       });
