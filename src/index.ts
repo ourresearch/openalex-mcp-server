@@ -16,7 +16,7 @@ import { UsersApiClient } from "./users";
 import { jevJudge } from "./sameWork";
 import {
   type AuthEnv, type GrantProps, SCOPE, storePending, peekPending, takePending, randomId, consentUrl, exchangeCode, ExchangeError,
-  grantIdOf, keyLabel, PENDING_TTL_SECONDS,
+  grantIdOf, isCimdClientId, keyLabel, PENDING_TTL_SECONDS,
 } from "./auth";
 import { consentInfo, destinationKind } from "./consentInfo";
 import { cameFromOpenAlexSite, clearConfirmCookie, confirmCookie, confirmedHere, pointsAtThisHost } from "./callbackGuard";
@@ -315,6 +315,11 @@ async function oauthCallback(c: any, q: URLSearchParams, pressedContinue: boolea
     metadata: { clientName: pending.clientName, keyKind: identity.key_kind, organizationName: identity.organization_name ?? null, grantedAt: new Date().toISOString() },
     scope: [SCOPE],
     props,
+    // Keep the user's other grants for a CIMD client: its client_id and redirect URI are shared by every connection
+    // of that app (every Claude organization), so the library's default would sign the others out (#4117).
+    // Its own default from 1.5.0. A DCR client keeps the default (one grant per installation). Key rotation still
+    // ends every grant, each on its own 401 (handleMcp); a grant nobody uses again expires in KV with its refresh TTL.
+    revokeExistingGrants: !isCimdClientId(pending.request.clientId),
   });
   if (keep) c.executionCtx.waitUntil(keep());
   return c.redirect(redirectTo, pressedContinue ? 303 : 302);

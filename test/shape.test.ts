@@ -252,7 +252,7 @@ describe("shapeEntity", () => {
       last_known_institutions: [{ display_name: "UC Berkeley" }],
       topics: [{ display_name: "CRISPR" }], affiliations: [{ institution: { display_name: "UC Berkeley", id: "https://openalex.org/I1" }, years: [2020, 2018] }],
     }) as any;
-    expect(a).toMatchObject({ id: "A5067184382", orcid: "0000-0001-9161-999X", h_index: 150, current_institutions: ["UC Berkeley"], topics: ["CRISPR"] });
+    expect(a).toMatchObject({ id: "A5067184382", orcid: "0000-0001-9161-999X", h_index: 150, last_known_institutions: ["UC Berkeley"], topics: ["CRISPR"] });
     expect(a.affiliation_history).toBeUndefined();
     const full = shapeEntity("authors", { id: "A1", affiliations: [{ institution: { display_name: "X" }, years: [2020, 2018] }] }, true) as any;
     expect(full.affiliation_history[0].years).toBe("2018-2020");

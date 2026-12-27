@@ -18,7 +18,7 @@ const call = async (args: Record<string, any>) => {
   console.log(`\n=== ${JSON.stringify(args)} (${Date.now() - t0} ms, ~${Math.round(text.length / 4)} tok)${r.isError ? " ERROR" : ""}`);
   if (p.error) { console.log(p.error); return p; }
   console.log({ basis: p.basis, total_matching_works: p.total_matching_works, candidates: p.candidates_considered, returned: p.returned, notes: p.notes });
-  for (const e of p.experts ?? []) console.log(` ${e.name} | ${e.current_institutions?.join("; ")} | match ${e.matching_works} recent ${e.recent_matching_works} h ${e.h_index} share ${e.topic_share} cites ${e.citations_in_sample} | ${e.evidence?.[0]?.title?.slice(0, 60)}`);
+  for (const e of p.experts ?? []) console.log(` ${e.name} | ${e.last_known_institutions?.join("; ")} | match ${e.matching_works} recent ${e.recent_matching_works} h ${e.h_index} share ${e.topic_share} cites ${e.citations_in_sample} | ${e.evidence?.[0]?.title?.slice(0, 60)}`);
   return p;
 };
 await call({ query: "CRISPR off-target", institution_ids: ["I97018004"], from_year: 2021, limit: 5 });

@@ -238,7 +238,7 @@ export function shapeEntity(kind: EntityKind, e: any, full = false, requestedTop
         orcid: e.orcid ? String(e.orcid).replace(/^https?:\/\/orcid\.org\//i, "") : null,
         h_index: stats.h_index ?? null,
         i10_index: full ? stats.i10_index ?? null : null,
-        current_institutions: (e.last_known_institutions ?? []).map((i: any) => i?.display_name).filter(Boolean),
+        last_known_institutions: (e.last_known_institutions ?? []).map((i: any) => i?.display_name).filter(Boolean),
         affiliation_history: full ? affs : undefined,
         works_in_topic: worksInTopic,
         topics: topicNames,

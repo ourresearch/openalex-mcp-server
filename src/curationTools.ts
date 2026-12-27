@@ -73,7 +73,7 @@ function authorSummary(e: any) {
     works_count: e.works_count ?? null,
     cited_by_count: e.cited_by_count ?? null,
     h_index: e.summary_stats?.h_index ?? null,
-    current_institutions: (e.last_known_institutions ?? []).map((i: any) => i?.display_name).filter(Boolean),
+    last_known_institutions: (e.last_known_institutions ?? []).map((i: any) => i?.display_name).filter(Boolean),
     affiliations: (e.affiliations ?? []).slice(0, 10).map((a: any) =>
       compact({
         institution: a?.institution?.display_name,

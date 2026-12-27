@@ -11,4 +11,9 @@ export default defineConfig({
       },
     },
   ],
+  test: {
+    // test/concurrentGrants.test.ts runs the real OAuth library (#4117): load it through Vite, so that test's mock of
+    // cloudflare:workers reaches it. Other tests mock the whole library, as before.
+    server: { deps: { inline: ["@cloudflare/workers-oauth-provider"] } },
+  },
 });

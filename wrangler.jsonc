@@ -65,9 +65,9 @@
         "KEYWORD_SEARCH": "true",
         // Alert tools (oxjob #1509): users-api serves them (v555); off until the ChatGPT plugin is approved (#1294).
         "ALERT_TOOLS": "false",
-        // ChatGPT plugin directory domain verification (oxjob #1294): paste the token from
-        // platform.openai.com/plugins here, deploy, then click "Verify domain" in the portal.
-        "OPENAI_APPS_CHALLENGE": ""
+        // ChatGPT plugin directory domain verification (oxjob #1294), served publicly. Keep it: OpenAI may check again. From
+        // platform.openai.com/plugins (OpenAlex, MCPs, Connect); set 27 Dec 2026.
+        "OPENAI_APPS_CHALLENGE": "a4fwH7T8CmzBmnXLzL57WqpGd94n2Mga7GwDpMfNEH0"
       },
       "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "9ecb8f9f356949a48e217271bbf968fe" }],
       "ratelimits": [{ "name": "REGISTER_LIMITER", "namespace_id": "23231", "simple": { "limit": 30, "period": 60 } }],

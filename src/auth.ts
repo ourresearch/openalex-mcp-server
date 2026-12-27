@@ -47,6 +47,22 @@ export interface Pending {
 
 const pendingKey = (id: string) => `pending:${id}`;
 
+/**
+ * A Client ID Metadata Document client: its client_id is the app's own https URL with a path, the test the library
+ * applies (workers-oauth-provider isClientIdMetadataDocumentUrl, not exported). DCR client_ids are random strings the
+ * library issued, never URLs.
+ */
+export function isCimdClientId(clientId: string): boolean {
+  try {
+    if (new URL(clientId).protocol !== "https:") return false;
+  } catch {
+    return false;
+  }
+  const authority = clientId.slice(clientId.indexOf("://") + 3);
+  const end = authority.search(/[/?#]/);
+  return end !== -1 && authority[end] === "/";
+}
+
 export function randomId(bytes = 32): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
