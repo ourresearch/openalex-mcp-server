@@ -348,6 +348,14 @@ mcpApp.use("/mcp", cors(MCP_CORS));
 mcpApp.use("/mcp/*", cors(MCP_CORS));
 
 async function handleMcp(c: any) {
+  // Stateless mode: there is no standalone GET SSE stream and no session to
+  // DELETE. The transport would answer a GET with a 200 SSE stream that the
+  // finally block below closes before any event, so clients retry and fail
+  // initialization; answer 405 as the Streamable HTTP spec requires.
+  if (c.req.method !== "POST") {
+    c.header("Allow", "POST, OPTIONS");
+    return c.json({ error: "method_not_allowed", error_description: "Use POST for the MCP endpoint." }, 405);
+  }
   const env = c.env as Env;
   const props = (c.executionCtx as any)?.props as GrantProps | undefined;
   if (!props?.apiKey || !props.userId) {
