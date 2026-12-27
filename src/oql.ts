@@ -178,11 +178,13 @@ export function reproduceUrl(oql: string | null | undefined, includePulled = fal
 
 /** Canonical OQL echo (one line) and a URL that reruns it, from a list response: the sentence with its
  *  names (x_new_oql, `get [MIT](I63966007)'s works ...`), as the website shows it; `oql` names no one
- *  (`get (I63966007)'s works ...`) and is the fallback (oxjob #1555). */
-export function queryEcho(data: { meta?: any }, includePulled = false): { oql?: string; reproduce_url?: string | null } {
+ *  (`get (I63966007)'s works ...`) and is the fallback (oxjob #1555). OQL longer than maxOqlChars is left out and
+ *  the URL kept (oxjob #2866). */
+export function queryEcho(data: { meta?: any }, includePulled = false, maxOqlChars = Infinity): { oql?: string; reproduce_url?: string | null } {
   const xq = data?.meta?.x_query;
   const oql = oneLine(xq?.x_new_oql) ?? oneLine(xq?.oql);
-  return oql ? { oql, reproduce_url: reproduceUrl(oql, includePulled) } : {};
+  if (!oql) return {};
+  return { ...(oql.length <= maxOqlChars ? { oql } : {}), reproduce_url: reproduceUrl(oql, includePulled) };
 }
 
 /** OQL group-by dimension names for the group_works keys (verified against the API). */

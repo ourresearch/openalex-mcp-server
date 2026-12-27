@@ -16,6 +16,7 @@ import type { SameWorkJudge } from "./sameWork";
 import { pool } from "./pool";
 import { rankByTopicWorks, TOPIC_RANK_POOL, type TopicRankKind } from "./entityTopics";
 import { oqlHasSearch, oqlHasGroupBy, oqlHasSample, oqlSamplesItsRows, OQL_GROUP_DIMS, oqlIsPipeline, oqlHasCalculate, oqlAddSample, oqlAddGroupBy, prepareAnyOql, queryEcho } from "./oql";
+import { joinWordings, MAX_JOINED_OQL_ECHO } from "./wordings";
 import { registerCalculateTools, PIPELINE_GUIDE } from "./calculateTools";
 import { shapeCalculation, calculationResult } from "./calculate";
 import OQL_DOC from "./docs/oql.md";
@@ -287,6 +288,7 @@ export function createServer(ctx: ServerContext): McpServer {
         preview_limit: z.number().int().min(1).max(25).optional().describe("Sample size for preview. Default 10."),
         preview_sample: z.enum(["top", "random"]).optional().describe("Preview sample: top = highest-ranked (default); random = a random draw from the whole result set, better for judging precision."),
         query: z.string().max(2000).optional().describe("Search text. Keyword mode supports Boolean operators."),
+        queries: z.array(z.string().max(500)).min(2).max(12).optional().describe("Several keyword wordings of the SAME need, 2-12, run as one search for the price of one: a work matching any wording is found, and the results are ranked together. Vary the terms between wordings (synonyms, technical and everyday names, broader and narrower); each may use AND, OR, NOT, \"quoted phrases\" and parentheses, no wildcards (words are stemmed). Use instead of query or oql, in keyword mode only; the filters, sort and paging work as with query. Default limit 25."),
         mode: modeSchema,
         search_in: searchInSchema,
         sort: z.enum(["relevance", "cited_by_count", "publication_date", "fwci"]).optional()
@@ -304,6 +306,12 @@ export function createServer(ctx: ServerContext): McpServer {
     async (args) =>
       run("search_works", async () => {
         const preview = !!args.preview;
+        if (args.queries) {
+          const other = ["query", "oql"].filter((k) => (args as any)[k] !== undefined);
+          if (other.length) return fail(`queries can't be combined with ${other.join(" or ")}: give one of query, queries or oql.`);
+          if (args.mode && args.mode !== "keyword") return fail(`queries works in keyword mode only, not mode="${args.mode}". Drop mode, or use query.`);
+        }
+        const joined = args.queries ? joinWordings(args.queries) : null;
         const forAuthor = args.for_author ? shortId(args.for_author) : null;
         if (args.for_author && !(forAuthor && /^A\d+$/.test(forAuthor))) return fail(`for_author must be an OpenAlex author ID like A5023888391, got "${args.for_author}".`);
         const audit = forAuthor ? await auditContext(forAuthor, (args.page ?? 1) === 1 && !preview) : null;
@@ -317,7 +325,7 @@ export function createServer(ctx: ServerContext): McpServer {
         };
         const previewLimit = args.preview_limit ?? 10;
         const previewRandom = preview && args.preview_sample === "random";
-        const structuredKeys = ["query", "mode", "search_in", "sort", "page", ...Object.keys(workFilterShape)] as const;
+        const structuredKeys = ["query", "queries", "mode", "search_in", "sort", "page", ...Object.keys(workFilterShape)] as const;
         const usedStructured = structuredKeys.filter((k) => (args as any)[k] !== undefined);
 
         // ---- OQL path ----
@@ -401,7 +409,7 @@ export function createServer(ctx: ServerContext): McpServer {
 
         // ---- structured path ----
         const mode = args.mode ?? "keyword";
-        const query = args.query?.trim();
+        const query = joined?.query ?? args.query?.trim();
         if (!query && mode === "semantic") return fail("Semantic search needs a query.");
         if (mode === "semantic") assertSemanticCompatible(args);
         const sp = searchParams(query, mode, args.search_in ?? "title_abstract_keywords");
@@ -413,7 +421,7 @@ export function createServer(ctx: ServerContext): McpServer {
           ...sp.params,
           filter,
           ...pulled.params,
-          per_page: preview ? previewLimit : Math.min(args.limit ?? 15, 50),
+          per_page: preview ? previewLimit : Math.min(args.limit ?? (joined ? 25 : 15), 50),
           page: args.page ?? 1,
           select: (preview ? PREVIEW_SELECT : [...LIST_SELECT, ...(args.include_abstracts === false ? [] : ["abstract_inverted_index"])]).join(","),
         };
@@ -442,13 +450,17 @@ export function createServer(ctx: ServerContext): McpServer {
           sample_basis: preview ? (previewRandom ? `random ${results.length} of all matches` : `top ${results.length} by ${sortKey}${reranked ? " (reranked)" : ""}`) : null,
           reranked: params.rerank ? reranked : undefined,
           rerank_note: reranked && (args.page ?? 1) === 1 ? RERANK_NOTE : undefined,
-          ...queryEcho(data, pulled.include),
+          ...queryEcho(data, pulled.include, joined ? MAX_JOINED_OQL_ECHO : undefined),
           ...pagingInfo(data.meta, results.length),
           profile: audit?.summary,
-          query: query ?? null,
+          // the joined search is long and the caller wrote it: say how many wordings ran, never echo it (oxjob #2866)
+          ...(joined ? {
+            queries_used: joined.used,
+            queries_dropped: joined.dropped.length ? joined.dropped : null,
+          } : { query: query ?? null }),
           mode: query ? mode : null,
           search_in: query && mode !== "semantic" ? args.search_in ?? "title_abstract_keywords" : null,
-          filter: filter ?? null,
+          filter: (joined ? buildWorkFilter(args, []) : filter) ?? null,
           pulled_works: pulled.note,
           sort: previewRandom ? null : sort,
           results,
