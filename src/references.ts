@@ -3,8 +3,8 @@
  *
  * Retrieval: the citation yields up to three title guesses (text.titleHypotheses). The best guess is searched with
  * all its words (title.search), and so is its main title when it reads "Main title: subtitle" (book records often
- * hold only the main title). Only when that finds no convincing match do the fallbacks run, in parallel: any of the
- * guess's six most distinctive words (an OR, which survives a typo, a glued surname or a symbol the record stores
+ * hold only the main title). Only when that finds no convincing match do the fallbacks run, in parallel: some of the
+ * guess's six most distinctive words (someWords, which survives a typo, a glued surname or a symbol the record stores
  * differently, like Livak's 2^-ΔΔCT), the guess within the cited year +-1 (a short title shared by many papers),
  * the next guess that isn't a venue, and the volume, first page and year the citation states: chemistry and physics lists
  * print no title ("J. Smith, Phys. Rev. D 74, 085006 (2006)"), so numbers are all they can be found by (oxjob #3401).
@@ -52,7 +52,7 @@ const GENERIC = new Set(("analysis study studies using use based new effect effe
   "results model models system systems research high low among between evaluation development application applications impact " +
   "influence towards toward assessment patients treatment two three different during").split(" "));
 
-/** The proxy throttles title searches with more than 5 OR/AND/NOT, so the fallback ORs at most six words. */
+/** The proxy throttles title searches with more than 5 OR/AND/NOT, so the fallback holds at most six words. */
 const OR_WORDS = 6;
 const PER_PAGE = 10;
 /** Common numbers (volume 99, page 47) belong to about 15 works in three years. */
@@ -63,6 +63,29 @@ export function orFallbackWords(guess: string): string[] {
   const specific = words.filter((w) => !GENERIC.has(w));
   const pool = specific.length >= Math.min(3, words.length) ? specific : words;
   return [...pool].sort((a, b) => b.length - a.length).slice(0, OR_WORDS);
+}
+
+/**
+ * The search for a title that may be garbled: at least one word from each half of its distinctive words, null when there
+ * is only one. An OR of all six matches three million works, each of which Elasticsearch scores: over three times the
+ * work, for the same answers (oxjob #4125). The halves take turns through the title: what isn't title (a name in front,
+ * a journal behind) comes in runs, and mustn't fill a half of its own.
+ */
+export function someWords(guess: string): string | null {
+  const words = orFallbackWords(guess);
+  if (words.length < 4) return words.length < 2 ? null : words.join(" OR ");
+  const inOrder = searchTokens(guess).filter((w) => words.includes(w));
+  const half = (r: number) => `(${inOrder.filter((_, i) => i % 2 === r).join(" OR ")})`;
+  return `${half(0)} AND ${half(1)}`;
+}
+
+/**
+ * Words that must all be in the title. The API adds a second search to plain words, for the exact phrase, to rank it
+ * first; we rank for ourselves, and that phrase is half of what the search costs Elasticsearch (oxjob #4125). An
+ * explicit AND asks for the same works without it.
+ */
+export function allWords(text: string): string {
+  return plainWords(text).replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/u, " AND ");
 }
 
 /** Records that carry a work's title without being it: a review of it, a peer review, a journal's front matter. */
@@ -228,8 +251,8 @@ async function search(client: OpenAlexClient, queries: Query[], select: string, 
   return settled.map((s) => (s.status === "fulfilled" ? s.value.results ?? [] : null));
 }
 
-/** Reference text reaches the API only through here or orFallbackWords, whose words hold letters and digits alone. */
-const q = (text: string, extra = "", per_page = PER_PAGE): Query => ({ filter: `title.search:${plainWords(text)}${extra}`, per_page });
+/** Reference text reaches the API only through here or someWords, whose words hold letters and digits alone. */
+const q = (text: string, extra = "", per_page = PER_PAGE): Query => ({ filter: `title.search:${allWords(text)}${extra}`, per_page });
 
 export async function matchFreeText(client: OpenAlexClient, input: string, select: string, judge?: SameWorkJudge): Promise<FreeTextMatch> {
   const hyps = titleHypotheses(input, 3);
@@ -263,8 +286,8 @@ export async function matchFreeText(client: OpenAlexClient, input: string, selec
   const settled = top && label(top) === "exact" && (top.yearOk === true || top.authorOk === true) && !top.pagesDisagree && !onlyAName;
   if (!settled) {
     const fallbacks: Query[] = [];
-    const words = orFallbackWords(first);
-    if (words.length >= 2) fallbacks.push({ filter: `title.search:${words.join(" OR ")}`, per_page: PER_PAGE });
+    const some = someWords(first);
+    if (some) fallbacks.push({ filter: `title.search:${some}`, per_page: PER_PAGE });
     // The year filter only narrows the first search, so it adds nothing when that search returned every match.
     if (year !== null && !(firstResults && firstResults.length < PER_PAGE)) fallbacks.push(q(first, years));
     const next = guesses.find((g) => !g.primary && !g.venue);

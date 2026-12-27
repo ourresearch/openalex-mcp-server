@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { matchFreeText, orFallbackWords } from "../src/references";
+import { allWords, matchFreeText, orFallbackWords, someWords } from "../src/references";
 import { OpenAlexError, type OpenAlexClient } from "../src/openalex";
 
 /** A fake client: answers each /works call by its filter, and records the filters asked for. */
@@ -18,21 +18,20 @@ const work = (id: string, title: string, year: number, extra: Record<string, any
 describe("matchFreeText", () => {
   it("stops after one search on an exact, corroborated title", async () => {
     const lecun = work("W2919115771", "Deep learning", 2015, { author: "Yann LeCun", biblio: { volume: "521", first_page: "436" } });
-    const { client, filters } = fakeClient((f) => (f.startsWith("title.search:Deep learning") ? [lecun] : []));
+    const { client, filters } = fakeClient((f) => (f.startsWith("title.search:Deep AND learning") ? [lecun] : []));
     const m = await matchFreeText(client, "LeCun Y, Bengio Y, Hinton G. Deep learning. Nature. 2015;521(7553):436-444.", "id");
     expect(m.match).toBe("exact");
     expect(m.work.id).toBe(lecun.id);
-    expect(filters).toEqual(["title.search:Deep learning"]);
+    expect(filters).toEqual(["title.search:Deep AND learning"]);
   });
 
-  it("falls back to an OR of at most six words when the all-words search misses (a typo)", async () => {
+  it("falls back to some of the title's words when the all-words search misses (a typo)", async () => {
     const oa = work("W2741809807", "The state of OA: a large-scale analysis of the prevalence and impact of Open Access articles", 2018, { author: "Heather Piwowar" });
     const { client, filters } = fakeClient((f) => (f.includes(" OR ") ? [oa] : []));
     const m = await matchFreeText(client, "Piwowar H et al. The state of open access: a large scale analysis of the prevalance and impact of open access articles. PeerJ 2018.", "id");
     expect(m.work?.id).toBe(oa.id);
     expect(m.match).not.toBe("none");
-    const or = filters.find((f) => f.includes(" OR "))!;
-    expect((or.match(/ OR /g) ?? []).length).toBeLessThanOrEqual(5);
+    expect(filters).toContain("title.search:(state OR large OR prevalance) AND (access OR scale OR articles)");
   });
 
   it("picks the co-published copy whose volume and pages the citation states", async () => {
@@ -99,6 +98,30 @@ describe("orFallbackWords", () => {
   });
 });
 
+describe("someWords", () => {
+  it("asks for a word from each half, the halves taking turns through the title, within the proxy's five operators", () => {
+    const some = someWords("Tom Woodin, Working-Class Writing and Publishing in the Late Twentieth-Century: Literature, Culture and Community (Manchester")!;
+    const [a, b] = some.split(" AND ").map((h) => h.slice(1, -1).split(" OR "));
+    expect([a!.length, b!.length]).toEqual([3, 3]);
+    expect(some.match(/\b(?:AND|OR)\b/g)).toHaveLength(5);
+  });
+  it("is an OR of two or three words, and nothing for one", () => {
+    expect(someWords("Английский язык")).toBe("английский OR язык");
+    expect(someWords("Kelp")).toBeNull();
+  });
+});
+
+describe("allWords", () => {
+  it.each([
+    ["Attention is all you need", "Attention AND is all you need"],
+    ["Cats and dogs OR birds", "Cats AND and dogs or birds"],
+    ["– Heat (transfer) 2.0 &", "– Heat AND transfer 2.0 &"],
+    ["Kelp", "Kelp"],
+    ["深度学习", "深度学习"],
+    ["***", ""],
+  ])("puts one AND between two words: %s", (title, search) => expect(allWords(title)).toBe(search));
+});
+
 describe("what is sent as a search", () => {
   it.each([
     ["Smith J. cancer OR tumor OR gene OR cell OR protein OR therapy OR mice OR human OR clinical OR model OR study. J Test 2020."],
@@ -113,10 +136,13 @@ describe("what is sent as a search", () => {
     for (const f of filters) {
       const [, text, rest] = f.match(/^title\.search:([^,]*)(,publication_year:\d{4}-\d{4})?$/) ?? [];
       expect([f, text !== undefined]).toEqual([f, true]);
-      expect(text).not.toMatch(/[*?~"|!()^]|\b(AND|NOT)\b/);
-      const ors = text!.match(/\bOR\b/g) ?? [];
-      expect(ors.length).toBeLessThanOrEqual(5);
-      if (ors.length) expect([rest, text]).toEqual([undefined, expect.stringMatching(/^\S+( OR \S+)+$/)]);   // the checker's own fallback
+      expect((text!.match(/\b(?:AND|OR|NOT)\b/g) ?? []).length).toBeLessThanOrEqual(5);
+      if (/\bOR\b/.test(text!)) {   // the checker's own fallback
+        const some = String.raw`[\p{L}\p{N}]+(?: OR [\p{L}\p{N}]+)+`;
+        expect([rest, text]).toEqual([undefined, expect.stringMatching(new RegExp(`^(?:${some}|\\(${some}\\) AND \\(${some}\\))$`, "u"))]);
+      } else {
+        expect(text!.replace(" AND ", " ")).not.toMatch(/[*?~"|!()^]|\b(AND|NOT)\b/);   // one AND, ours
+      }
     }
   });
   it("sends nothing when there are no words", async () => {

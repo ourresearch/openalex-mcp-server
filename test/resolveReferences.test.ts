@@ -22,7 +22,7 @@ beforeEach(() => {
     if (url.includes("/works/https://doi.org/10.1234/pulled")) return json(work("W3", "A withdrawn paper", { is_pulled: true }));
     if (url.includes("/works/W44") || url.includes("/works/pmid:12345678")) return json(work("W44", "By its id"));
     if (url.includes("/works/")) return json({ error: "Not found" }, 404);
-    if (url.includes("title.search:Deep learning")) return json({ meta: { count: 1 }, results: [work("W1", "Deep learning")] });
+    if (url.includes("title.search:Deep AND learning")) return json({ meta: { count: 1 }, results: [work("W1", "Deep learning")] });
     if (url.includes("/authors/A1")) return json({ id: "https://openalex.org/A1", display_name: "Yann LeCun" });
     return json({ meta: { count: 0 }, results: [] });
   }));

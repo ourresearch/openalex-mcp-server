@@ -71,7 +71,8 @@ function stub(world: World = {}) {
     if (byId) world.onLookup?.();
     if (byId) return WORKS[Number(byId[1]) - 1] ? json(WORKS[Number(byId[1]) - 1]) : json({ error: "Not found" }, 404);
     if (url.includes("/works/")) return json({ error: "Not found" }, 404);
-    const title = url.match(/title\.search:([^&]*)/)?.[1]?.toLowerCase() ?? "";
+    // The all-words search puts one AND between two of the title's words.
+    const title = (url.match(/title\.search:([^&]*)/)?.[1] ?? "").replace(/^([^(]*?) AND /, "$1 ").toLowerCase();
     if (world.searchFails?.(title)) return world.failure?.() ?? json({ error: "Invalid API key service-secret" }, 403);
     if (world.finds) return json({ meta: {}, results: world.finds(title) });
     return json({ meta: {}, results: WORKS.filter((w) => title.startsWith(w.display_name.toLowerCase())) });
