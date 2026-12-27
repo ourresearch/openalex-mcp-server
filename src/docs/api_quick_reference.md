@@ -162,7 +162,7 @@ has_fulltext                  - Has searchable fulltext (boolean)
 
 ### Authors
 ```
-last_known_institutions.id    - Current institution
+last_known_institutions.id    - Last known institution (from their most recent papers)
 works_count                   - Number of works
 cited_by_count                - Total citations
 ```

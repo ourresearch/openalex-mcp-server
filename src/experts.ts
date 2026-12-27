@@ -95,7 +95,7 @@ export function coauthorIds(works: any[], anchors: Iterable<string>): Set<string
   return out;
 }
 
-/** Does an author profile's current institution fall inside any of these lineages? */
+/** Does an author profile's last known institution fall inside any of these lineages? */
 export function currentlyAt(author: any, institutionIds: Set<string>): boolean {
   if (!institutionIds.size) return true;
   for (const i of author?.last_known_institutions ?? []) {

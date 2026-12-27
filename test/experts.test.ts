@@ -25,7 +25,7 @@ describe("experts helpers", () => {
     expect(ev.has("A2")).toBe(false);
   });
 
-  it("collects coauthors and checks current institutions by lineage", () => {
+  it("collects coauthors and checks last known institutions by lineage", () => {
     expect([...coauthorIds(works, ["A1"])].sort()).toEqual(["A2", "A3"]);
     const author = { last_known_institutions: [{ id: "https://openalex.org/I2", lineage: ["https://openalex.org/I2", "https://openalex.org/I1"], country_code: "us" }] };
     expect(currentlyAt(author, new Set(["I1"]))).toBe(true);

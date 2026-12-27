@@ -665,13 +665,13 @@ export function createServer(ctx: ServerContext): McpServer {
       description:
         "Find OpenAlex entities by name and/or filters, returning IDs plus a short profile. Entity types: authors (researchers), institutions (universities, labs, companies), sources (journals, conferences, repositories), topics (research areas), funders, publishers. " +
         "Use it to resolve a name to an ID before filtering works, or as a directory. It is the right tool for expert finding: authors currently at an institution working on a topic (institution_ids + topic_ids, sort by works_count or h_index; each result reports works_in_topic), journals in a field that are open access (sources + topic_ids + is_oa), the institutions or journals with the most works on a topic (institutions or sources + topic_ids: ranked by their works on it, works_in_topic), institutions of a type in a country. " +
-        "Author results include current institutions, h-index and top topics so the right person can be picked when names collide.",
+        "Author results include last known institutions (from their most recent papers), h-index and top topics so the right person can be picked when names collide.",
       inputSchema: {
         entity_type: entityEnum.describe("Which kind of entity to search."),
         query: z.string().max(500).optional().describe("Name or partial name, e.g. \"Jennifer Doudna\", \"MIT\", \"Nature Communications\", \"CRISPR\". Optional when filters are given."),
-        institution_ids: z.array(z.string()).optional().describe("authors: current institution (includes child institutions). institutions: restrict to these or their children."),
+        institution_ids: z.array(z.string()).optional().describe("authors: last known institution (includes child institutions). institutions: restrict to these or their children."),
         topic_ids: z.array(z.string()).optional().describe("Topics (T…), meaning works carrying any of them among any of their topics (the any_topic_ids meaning in the works tools, not their primary-topic topic_ids). authors: only those with these among their topics; works_in_topic counts those works. institutions/sources: ranked by their works on these topics, counted from the works as group_works counts (an institution with its sub-units; a source as the works' primary source), most first unless sort says otherwise; works_in_topic is that count; the 200 with the most are ranked."),
-        country: z.string().length(2).optional().describe("ISO country code: authors (current institution), institutions, sources, funders, publishers."),
+        country: z.string().length(2).optional().describe("ISO country code: authors (last known institution), institutions, sources, funders, publishers."),
         type: z.string().max(40).optional().describe("institutions: education, healthcare, company, government, nonprofit, facility, funder, archive, other. sources: journal, repository, conference, ebook platform, book series."),
         has_orcid: z.boolean().optional().describe("authors: only profiles with an ORCID."),
         is_oa: z.boolean().optional().describe("sources: only fully open-access venues."),

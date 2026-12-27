@@ -47,7 +47,7 @@ const expertFilterShape = { from_year, to_year, types, topic_ids, institution_id
 
 export const FIND_EXPERTS_DESCRIPTION =
   "Find the researchers who work most on a topic, optionally at an institution or in a country, ranked with evidence: " +
-  "how many matching works, how many in the last few years, h-index, current institution, topic share, and up to five matching titles each. " +
+  "how many matching works, how many in the last few years, h-index, last known institution (from their most recent papers), topic share, and up to five matching titles each. " +
   "Use it for expert finding, reviewer and panel search (exclude_coauthors_of + exclude_institution_ids for conflicts), collaborator search (institution_ids), " +
   "and \"who at my university works on X\" (institution_ids with institution_scope=\"current\"). " +
   "Describe the topic as a Boolean keyword query (AND, OR, NOT, \"quoted phrases\", wildcards*): the census then covers every matching work in OpenAlex. " +
@@ -68,11 +68,11 @@ export function registerExpertTools(server: McpServer, deps: ExpertDeps) {
         mode: deps.modeSchema.describe("keyword (default; Boolean; whole corpus) | exact (no stemming) | semantic (by meaning; only the 50 most relevant works are seen, so counts are partial)."),
         search_in: deps.searchInSchema,
         oql: z.string().max(20000).optional().describe("A works selection in OQL (any where-clause, no group by / sort by / sample). Mutually exclusive with query, mode, search_in and the works filters; institution_ids and topic_ids go inside the OQL then. institution_scope, country and the exclusions still apply."),
-        institution_scope: z.enum(["current", "any_affiliation"]).optional().describe("With institution_ids: current (default) keeps only people whose current institution is inside the given institutions (their lineage); any_affiliation keeps anyone who has ever been affiliated there, including people who have since moved."),
-        country: z.string().length(2).optional().describe("ISO-3166 alpha-2 code: keep only people whose current institution is in this country."),
+        institution_scope: z.enum(["current", "any_affiliation"]).optional().describe("With institution_ids: current (default) keeps only people whose last known institution, read from their most recent papers, is inside the given institutions (their lineage); any_affiliation keeps anyone who has ever been affiliated there, including people who have since moved."),
+        country: z.string().length(2).optional().describe("ISO-3166 alpha-2 code: keep only people whose last known institution is in this country."),
         recent_years: z.number().int().min(1).max(10).optional().describe("Window for recent_matching_works and the recent sort, in calendar years including this one. Default 3."),
         exclude_author_ids: z.array(z.string()).optional().describe("Author IDs to drop (the applicant, the person asking, already-chosen panelists)."),
-        exclude_institution_ids: z.array(z.string()).optional().describe("Drop people whose current institution is inside these (conflict of interest, \"not from our own university\")."),
+        exclude_institution_ids: z.array(z.string()).optional().describe("Drop people whose last known institution is inside these (conflict of interest, \"not from our own university\")."),
         exclude_coauthors_of: z.array(z.string()).max(MAX_ANCHORS).optional().describe("Author IDs: drop anyone who coauthored with any of them within recent_years (reviewer conflicts). One extra API call per ID."),
         min_matching_works: z.number().int().min(1).optional().describe("Fewer matching works than this and a person is a one-off coauthor, not an expert. Default 2; lower it for very narrow topics."),
         sort: z.enum(["matching_works", "recent", "citations", "h_index"]).optional().describe("matching_works (default): most matching works, citations as tiebreak. recent: most matching works within recent_years (rising researchers, active reviewers). citations: citations to their matching works in the evidence sample. h_index: overall standing."),
@@ -201,16 +201,16 @@ export function registerExpertTools(server: McpServer, deps: ExpertDeps) {
         for (const ids of coauthorSets) for (const id of ids) conflicted.add(id);
         for (const a of anchors) conflicted.add(a);
 
-        // ---- Scope on the person (current institution, country, conflicts) ----------------
+        // ---- Scope on the person (last known institution, country, conflicts) -------------
         const drops: Record<string, number> = {};
         const drop = (why: string) => { drops[why] = (drops[why] ?? 0) + 1; };
         const kept: Candidate[] = [];
         for (const c of pool) {
           const p = profiles.get(c.id);
           if (!p) { drop("no longer have an author profile (merged or deleted)"); continue; }
-          if (instIds.size && scope === "current" && !currentlyAt(p, instIds)) { drop("not currently at the given institution(s)"); continue; }
+          if (instIds.size && scope === "current" && !currentlyAt(p, instIds)) { drop("last known institution is not among the given institution(s)"); continue; }
           if (instIds.size && scope === "any_affiliation" && !affiliatedWith(p, instIds)) { drop("never affiliated with the given institution(s)"); continue; }
-          if (country && currentCountry(p) !== country) { drop(`current institution not in ${country}`); continue; }
+          if (country && currentCountry(p) !== country) { drop(`last known institution not in ${country}`); continue; }
           if (exclInst.size && currentlyAt(p, exclInst)) { drop("currently at an excluded institution"); continue; }
           if (conflicted.has(c.id)) { drop(`coauthored with an exclude_coauthors_of author since ${recentFloor}`); continue; }
           kept.push(c);
@@ -229,7 +229,7 @@ export function registerExpertTools(server: McpServer, deps: ExpertDeps) {
             name: p.display_name ?? c.name,
             orcid: p.orcid ? String(p.orcid).replace(/^https?:\/\/orcid\.org\//i, "") : null,
             openalex_url: openalexUrl(c.id),
-            current_institutions: inst,
+            last_known_institutions: inst,
             country: currentCountry(p),
             matching_works: c.matching_works,
             recent_matching_works: recentByAuthor?.get(c.id) ?? 0,
@@ -246,7 +246,7 @@ export function registerExpertTools(server: McpServer, deps: ExpertDeps) {
         });
         const experts = rankExperts(rows, sort).slice(0, limit).map((r) => compact(r));
         if (experts.length < limit && kept.length < pool.length) notes.push(`Only ${experts.length} of the requested ${limit} survived the institution/country/conflict filters; the census considered the top ${pool.length} candidates. Broaden the query, use institution_scope="any_affiliation", or lower min_matching_works.`);
-        if (scope === "any_affiliation" && instIds.size) notes.push("institution_scope=any_affiliation: people listed may have since moved; check current_institutions.");
+        if (scope === "any_affiliation" && instIds.size) notes.push("institution_scope=any_affiliation: people listed may have since moved; check last_known_institutions.");
         notes.push(`Evidence titles come from the ${sample.length} ${sort === "recent" ? "most recent" : "most cited"} matching works; a person's evidence can be empty when none of their matching works are in that sample.`);
 
         return ok(compact({
