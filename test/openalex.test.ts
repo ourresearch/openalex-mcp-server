@@ -197,3 +197,26 @@ describe("privateRequests (oxjob #3401)", () => {
     expect(c.creditsUsed).toBe(10);
   });
 });
+
+describe("connectorToken (oxjob #4119)", () => {
+  const headerSent = async (call: (c: OpenAlexClient) => Promise<unknown>, connectorToken?: string) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => jsonResponse(200, { ok: 1 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await call(new OpenAlexClient({ apiKey: "k", connectorToken }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    return new Headers(fetchMock.mock.calls[0][1].headers).get("X-OpenAlex-Connector-Token");
+  };
+
+  it("rides on every API call, GET and POST", async () => {
+    expect(await headerSent((c) => c.get("/works"), "t")).toBe("t");
+    expect(await headerSent((c) => c.post({ oql: "works" }), "t")).toBe("t");
+    expect(await headerSent((c) => c.checkOql("works"), "t")).toBe("t");
+  });
+  it("is absent when unset", async () => {
+    expect(await headerSent((c) => c.get("/works"))).toBeNull();
+    expect(await headerSent((c) => c.post({ oql: "works" }), "")).toBeNull();
+  });
+  it("never goes to the content host", async () => {
+    expect(await headerSent((c) => c.getStoredTei("W1"), "t")).toBeNull();
+  });
+});

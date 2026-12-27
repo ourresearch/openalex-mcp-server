@@ -50,6 +50,8 @@ export interface Env extends AuthEnv, SentryEnv, RegisterLimitEnv {
   OPENAI_APPS_CHALLENGE?: string;
   /** Jev (TypeSafe), which decides resolve_references' free-text matches (oxjob #1330); unset = the title score decides. */
   TYPESAFE_API_KEY?: string;
+  /** Shared with openalex-api-proxy: our calls wait their turn instead of getting a per-second 429 (oxjob #4119). Unset = off. */
+  CONNECTOR_TOKEN?: string;
   ANALYTICS?: AnalyticsEngineDataset;
 }
 
@@ -377,6 +379,7 @@ async function handleMcp(c: any) {
     keyLabel: keyLabel(props),
     onUnauthorized: revokeThisGrant,
     rateRetries: USER_RATE_RETRIES,
+    connectorToken: env.CONNECTOR_TOKEN,
   });
   // users-api authenticates the *user's* key only; org-key grants made before #1269 carry no personal key.
   const personalKey = props.personalApiKey ?? (props.keyKind === "personal" ? props.apiKey : undefined);
