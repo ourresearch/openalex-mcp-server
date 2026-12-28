@@ -29,7 +29,7 @@ POST https://user.openalex.org/curations
 
 The endpoint accepts a single JSON object or an array of objects.
 
-Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators can curate any profile. Organization owners and curators can curate only a profile they have claimed themselves.
+Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators can curate any profile. Organization owners and curators can curate a profile they have claimed themselves and, at a [member institution](/access/pricing/), the [profiles of its people](/access/fixing-errors/authors/#fixing-a-profile-that-isnt-yours), except for the ORCID and for anything the researcher curated themselves: that gets a `403`.
 
 ### Claim a work
 
