@@ -64,6 +64,7 @@
         "FIND_EXPERTS": "false",
         "KEYWORD_SEARCH": "true",
         // Alert tools (oxjob #1509): users-api serves them (v555); off until the ChatGPT plugin is approved (#1294).
+        // They write: before turning them on, tell the campuses that made us read-only by blocking our two write tools (#4121).
         "ALERT_TOOLS": "false",
         // ChatGPT plugin directory domain verification (oxjob #1294), served publicly. Keep it: OpenAI may check again. From
         // platform.openai.com/plugins (OpenAlex, MCPs, Connect); set 27 Dec 2026.

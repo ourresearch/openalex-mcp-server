@@ -8,7 +8,7 @@ The official [OpenAlex](https://openalex.org) server for the [Model Context Prot
 
 ## Connecting
 
-**Claude (web, desktop, mobile):** Settings → Connectors → *Add custom connector*, paste `https://mcp.openalex.org/mcp`. No login needed.
+**Claude (web, desktop, mobile):** Settings → Connectors → *Add custom connector*, paste `https://mcp.openalex.org/mcp`, or add **OpenAlex** from Claude's connector directory. You sign in with a free OpenAlex account.
 
 **Claude Code:**
 
@@ -26,7 +26,7 @@ When the budget is running low, tool results carry a one-line note saying how mu
 
 ## Tools
 
-All tools are read-only.
+All tools are read-only except two, which change only your own author profile and only when you ask: `claim_author_profile` and `submit_curations`. On Claude's Team and Enterprise plans an owner can block those two for everyone (Organization settings → Connectors → OpenAlex → Tools). Every tool, with what it does: [help.openalex.org/access/connector](https://help.openalex.org/access/connector/#tools).
 
 | Tool | What it does |
 |------|--------------|
@@ -80,7 +80,7 @@ The server is stateless: each request builds a fresh MCP server bound to the API
 
 ## Privacy
 
-The server forwards tool arguments to the OpenAlex API and returns the results. It stores no conversation content. Per-call metrics (tool name, latency, credits used, success/failure) are recorded without query text. See the [OpenAlex privacy policy](https://openalex.org/privacy).
+The server forwards tool arguments to the OpenAlex API and returns the results. It stores no conversation content. Per-call metrics (tool name, latency, credits used, success/failure) are recorded without query text. The API requests it makes for you run on your API key and go into the normal API request log, search terms included, which is kept for three months. See the [OpenAlex privacy policy](https://openalex.org/privacy).
 
 ## License
 
