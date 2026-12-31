@@ -16,7 +16,9 @@
  *   route "title" / "search_string": a pasted title or a Boolean search string, answered with no model (frontDoor.ts);
  *     "title" also answers a citation's shorthand ("Tian 2023 (Food Chemistry)"), with meta.path "citation"
  *   route "id" / "name" / "keywords": an identifier, the full name of one institution, journal, funder or person, or
- *     plain keywords, answered with no model (plainInput.ts); never on a follow-up
+ *     plain keywords, answered with no model (plainInput.ts); never on a follow-up. Keywords or a search string that
+ *     find almost nothing, and keywords that look like a name, go to the model; if it has no answer, they answer
+ *     after all, free, with the model's error in meta.model_error (#1660)
  *   route "help_desk": a how-to with no subject, answered from help.openalex.org: {answer, link}, oql null (router.ts)
  *   route "query": the agent's query, plus left_out (a second question left out), out_of_reach and howto when they apply
  *   route "ask": no query; `note` asks the person something back ("whose works?"), free
@@ -34,7 +36,7 @@ import { CHAT_EFFORT, CHAT_MODEL, publicPreview, runChat, runOql, type ChatEvent
 import { authorShort } from "./ids";
 import { UsersApiClient } from "./users";
 import { oqlIsNumbers, oqlThingFirst, splitOqlSteps } from "./oql";
-import { frontDoor, keywordFallback } from "./frontDoor";
+import { frontDoor, keywordFallback, type FreeAnswer } from "./frontDoor";
 import { HELP_EFFORT, HELP_MODEL, helpDesk, routeQuestion, type RouteResult } from "./router";
 import { OpenAlexClient } from "./openalex";
 import { JEV_URL, JEV_MODEL } from "./sameWork";
@@ -387,14 +389,13 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   const door = await frontDoor(parsed.text, (q) => runOql(openalex, q), {
     oa: openalex, followUp: !!parsed.currentQuery, oneWordNames: env.ONE_WORD_NAMES === "keywords",
   });
-  if (door.path !== "model") {
-    return reply(200, {
-      // a citation's shorthand answers under the route "title", which clients already show as a query
-      text: parsed.text, route: door.path === "citation" ? "title" : door.path, oql: door.oql, sort: null, note: door.note, confidence: null, count: door.preview.count ?? null,
-      preview: publicPreview(door.preview),
-      meta: { path: door.path, model: null, effort: null, turns: 0, elapsed_ms: Date.now() - started, cost: { credits: 0, usd: 0 } },
-    }, 0);
-  }
+  const free = (a: FreeAnswer<Preview>, meta: Record<string, unknown>) => reply(200, {
+    // a citation's shorthand answers under the route "title", which clients already show as a query
+    text: parsed.text, route: a.path === "citation" ? "title" : a.path, oql: a.oql, sort: null, note: a.note, confidence: null, count: a.preview.count ?? null,
+    preview: publicPreview(a.preview),
+    meta: { ...meta, path: a.path, cost: { credits: 0, usd: 0 } },
+  }, 0);
+  if (door.path !== "model") return free(door, { model: null, effort: null, turns: 0, elapsed_ms: Date.now() - started });
 
   // The router (a how-to with no subject goes to the help desk: an answer from help.openalex.org with a link, no
   // query) runs beside the agent rather than before it: nearly every message is a data question, so the agent's first
@@ -443,6 +444,8 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
     // asked about their own works: the claimed profile was found ("profile"), the account has none ("none")
     me: me === undefined ? undefined : me ? "profile" : "none",
   };
+  // the model has no answer (refused here, a failed call, no query): the front door's weak answer beats an error (#1660)
+  if (!answer && !ask && door.weak) return free(door.weak, { ...meta, model_error: error });
   const refused = !answer && !ask && modelRefusedHere(run);
   if (!answer && (ask || refused)) {
     // a question back (whose works?), or the model refused for the caller's region: a reply on the page, and free,

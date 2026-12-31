@@ -261,7 +261,7 @@ export function keywordsOk(text: string): boolean {
 export type OrgKind = "institution" | "source" | "funder";
 
 export interface Candidate {
-  kind: OrgKind | "author";
+  kind: OrgKind | "author" | "publisher";
   id: string;
   name: string;
   works: number;
@@ -385,6 +385,30 @@ export function readName(text: string, orgs: Candidate[], people: Candidate[], k
   const reordered = byWorks(people.filter((c) => c.sameWords && c.works > 0));
   if (reordered.length && sumWorks(reordered) >= PERSON_SHARE * kw) return { route: "unsure", maybe: reordered[0] };
   return { route: "keywords" };
+}
+
+/** A person's name typed in full or in part runs from one to this many words. */
+const MAX_NAME_LIKE_WORDS = 4;
+
+/**
+ * Text about to be searched as keywords that is more likely a name, for the model to read: authors whose names carry
+ * every typed word whole ("maria ostrova" for "Maria J. Ostrova"), a publisher called exactly this, or, for one word,
+ * an institution with the word in its name ("Padjadjaran" for Universitas Padjadjaran). The lookups decide, never a word list.
+ * One word must be outweighed as keywords by those people together, the publisher or the institution (surnames that
+ * are topics stay keywords: "kelp", "rice", "banks").
+ */
+export function looksLikeName(text: string, people: Candidate[], orgs: Candidate[], publishers: Candidate[], kw: number): boolean {
+  const words = titleWords(text);
+  if (!words.length) return false;
+  const least = words.length === 1 ? kw : PERSON_SHARE * kw;
+  if (publishers.some((c) => c.exact && c.works > least)) return true;
+  if (words.length > MAX_NAME_LIKE_WORDS) return false;
+  const carries = (c: Candidate) => {
+    const name = new Set(titleWords(c.name));
+    return words.every((w) => name.has(w));
+  };
+  if (words.length === 1 && orgs.some((c) => c.kind === "institution" && (c.exact || carries(c)) && c.works > least)) return true;
+  return sumWorks(people.filter(carries)) > least;
 }
 
 /** What the thing is, in the note's words: "institution", "journal", "repository", "funder", "author". */

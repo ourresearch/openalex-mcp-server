@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, listedDois, parseId, readName, sameJournal, sameName, type Candidate } from "../src/plainInput";
-import { frontDoor, nearTitle, type Lookup } from "../src/frontDoor";
+import { abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, listedDois, looksLikeName, parseId, readName, sameJournal, sameName, type Candidate } from "../src/plainInput";
+import { MIN_FREE_WORKS, frontDoor, nearTitle, type Lookup } from "../src/frontDoor";
 
 describe("parseId", () => {
   it("reads one identifier, in its common forms", () => {
@@ -183,6 +183,71 @@ describe("frontDoor's plain-input routes", () => {
     expect(await frontDoor("bauhinia CuO nanoparticles", noRun, { oa: fakeApi({}, 0) })).toEqual({ path: "model", tried: ["keywords"] });
     const broken: Lookup = { get: async () => { throw new Error("down"); }, post: async () => { throw new Error("down"); } };
     expect(await frontDoor("kelp", noRun, { oa: broken })).toEqual({ path: "model", tried: ["name"] });
+  });
+});
+
+describe("looksLikeName (oxjob #1660)", () => {
+  const person = (name: string, works: number) => org("author", name, works, false);
+  it("is a name when authors carry every typed word whole, whatever the case, accents and order", () => {
+    expect(looksLikeName("maria ostrova", [person("María J. Ostrova", 40)], [], [], 30)).toBe(true);
+    expect(looksLikeName("Ostrova Maria", [person("Maria Ostrova-Lind", 40)], [], [], 30)).toBe(true);
+    expect(looksLikeName("maria ostro", [person("Maria Ostrova", 40)], [], [], 30)).toBe(false);
+    expect(looksLikeName("maria ostrova kelp", [person("Maria Ostrova", 40)], [], [], 30)).toBe(false);
+    expect(looksLikeName("kelp forest", [person("Kelp Forest Working Group", 2)], [], [], 5000)).toBe(false);
+    expect(looksLikeName("a b c d e", [person("A B C D E", 900)], [], [], 1)).toBe(false);
+  });
+  it("takes one word only when its people together outnumber it as keywords", () => {
+    const people = [person("Maria Ostrova", 40), person("Petr Ostrova", 30)];
+    expect(looksLikeName("ostrova", people, [], [], 60)).toBe(true);
+    expect(looksLikeName("ostrova", people, [], [], 70)).toBe(false);
+    for (const [w, kw] of [["kelp", 16172], ["rice", 647671], ["banks", 1249731]] as const) {
+      expect(looksLikeName(w, [person(`Ann ${w}`, 900), person(`Bo ${w}`, 700)], [], [], kw), w).toBe(false);
+    }
+  });
+  it("takes a publisher's exact name, or one word of an institution's, when it outweighs the keywords", () => {
+    const press = [org("publisher", "Northern Fjord Press", 90000)];
+    expect(looksLikeName("northern fjord press", [], [], press, 5000)).toBe(true);
+    expect(looksLikeName("northern press", [], [], [{ ...press[0], exact: false }], 5000)).toBe(false);
+    expect(looksLikeName("heat", [], [], [org("publisher", "Heat", 300)], 900000)).toBe(false);
+    const inst = [org("institution", "Universitas Fjordia", 5000, false)];
+    expect(looksLikeName("fjordia", [], inst, [], 1200)).toBe(true);
+    expect(looksLikeName("fjordia", [], inst, [], 9000)).toBe(false);
+    expect(looksLikeName("fjordia sediment", [], inst, [], 10)).toBe(false);
+  });
+});
+
+describe("weak free answers go to the model (oxjob #1660)", () => {
+  it("sends keywords that find almost nothing on, keeping them as the weak answer", async () => {
+    const few = MIN_FREE_WORKS - 1;
+    expect(await frontDoor("bauhinia nanoparticles", noRun, { oa: fakeApi({}, few) }))
+      .toMatchObject({ path: "model", tried: ["keywords"], weak: { path: "keywords", oql: "get works about (bauhinia nanoparticles)", preview: { count: few } } });
+    expect(await frontDoor("bauhinia nanoparticles", noRun, { oa: fakeApi({}, MIN_FREE_WORKS) })).toMatchObject({ path: "keywords" });
+  });
+  it("does the same for a search string, on a follow-up too, and keeps nothing when it found 0 works", async () => {
+    const run = (count: number) => async (q: string) => ({ ok: true, count, canonical: q, top_rows: [] });
+    for (const followUp of [false, true]) {
+      const door = (count: number) => frontDoor('"kelp" AND "basalt"', run(count), { oa: fakeApi({}, 9), followUp });
+      expect(await door(1)).toMatchObject({ path: "model", tried: ["search_string"], weak: { path: "search_string" } });
+      expect(await door(0)).toEqual({ path: "model", tried: ["search_string"] });
+      expect(await door(MIN_FREE_WORKS)).toMatchObject({ path: "search_string" });
+    }
+  });
+  it("sends a name with no works on, and keeps a name with one", async () => {
+    const person = { id: "https://openalex.org/A5000000001", display_name: "Maria Ostrova", works_count: 40 };
+    const api = (count: number): Lookup => ({ ...fakeApi({ "/authors": [person] }, 5),
+      async post(body: any) { return { meta: { count, x_query: { x_new_oql: body.oql } }, results: [] }; } });
+    expect(await frontDoor("maria ostrova", noRun, { oa: api(0) })).toEqual({ path: "model", tried: ["name"] });
+    expect(await frontDoor("maria ostrova", noRun, { oa: api(1) })).toMatchObject({ path: "name", preview: { count: 1 } });
+  });
+  it("sends keywords that look like a name on, and survives a failed publisher search", async () => {
+    const people = [{ id: "https://openalex.org/A5000000001", display_name: "Maria J. Ostrova Lind", works_count: 40 }];
+    expect(await frontDoor("maria ostrova", noRun, { oa: fakeApi({ "/authors": people }, 30) }))
+      .toMatchObject({ path: "model", tried: ["keywords"], weak: { path: "keywords", preview: { count: 30 } } });
+    const press = [{ id: "https://openalex.org/P4310000001", display_name: "Northern Fjord Press", works_count: 90000 }];
+    expect(await frontDoor("northern fjord press", noRun, { oa: fakeApi({ "/publishers": press }, 5000) })).toMatchObject({ path: "model", tried: ["keywords"] });
+    const ok = fakeApi({}, 16050);
+    const down: Lookup = { ...ok, async get(path: string, params: any) { if (path === "/publishers") throw new Error("down"); return ok.get(path, params); } };
+    expect(await frontDoor("kelp", noRun, { oa: down })).toMatchObject({ path: "keywords" });
   });
 });
 

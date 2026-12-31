@@ -115,7 +115,7 @@ describe("frontDoor", () => {
     expect(titles).toMatchObject({ path: "title", oql: 'get works where title has ("Masked Autoencoders Are Scalable Vision Learners")' });
     const common = await frontDoor("Letter to the Editor of the Journal", async () => preview(5000, ["Letter to the Editor of the Journal"]));
     expect(common).toEqual({ path: "model", tried: ["title"] });
-    const quoted = await frontDoor('"Generative Adversarial Networks in Time Series"', async (q) => (q.includes(" title has ") ? preview(0) : preview(4)));
+    const quoted = await frontDoor('"Generative Adversarial Networks in Time Series"', async (q) => (q.includes(" title has ") ? preview(0) : preview(40)));
     expect(quoted).toMatchObject({ path: "search_string", oql: 'get works where title-abstract-keywords has ("Generative Adversarial Networks in Time Series")' });
     // asked for by name: any work whose title has it, reprints included; a miss goes to the model, never to a search
     const named = await frontDoor('Finde die Arbeit mit dem Titel "Zur Allgemeinen Relativitätstheorie"', async () => preview(29, ["Zur Allgemeinen Relativitätstheorie (Nachtrag)"]));

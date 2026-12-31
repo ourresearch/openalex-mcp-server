@@ -7,7 +7,7 @@
 
 import { titleWords } from "./text";
 import {
-  REQUEST, abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, kindWord, listedDois, parseId, readName, sameJournal, sameName,
+  REQUEST, abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, kindWord, listedDois, looksLikeName, parseId, readName, sameJournal, sameName,
   sameWords, worksOf, type Candidate, type CitationShorthand, type IdKind, type NameReading, type OrgKind, type ParsedId,
 } from "./plainInput";
 import type { OpenAlexLike } from "./chat";
@@ -358,9 +358,25 @@ export function nearTitle(candidate: string, title: string | null | undefined): 
 /** The OQL for works whose titles have all of these words (any order, stemmed). */
 export const titleWordsOql = (candidate: string) => `get works with (${titleContent(candidate).join(" ")}) in the title`;
 
+export interface FreeAnswer<P> {
+  path: "title" | "citation" | "search_string" | "id" | "name" | "keywords"; oql: string; preview: P | TitlePreview; note: string;
+}
 export type FrontDoor<P> =
-  | { path: "title" | "citation" | "search_string" | "id" | "name" | "keywords"; oql: string; preview: P | TitlePreview; note: string }
-  | { path: "model"; tried: string[] };
+  | FreeAnswer<P>
+  /** `weak`: a free answer too poor to give first (few works, or a name searched as words), for when the model has none. */
+  | { path: "model"; tried: string[]; weak?: FreeAnswer<P> };
+
+/**
+ * A search string or keywords that find fewer works than this (no more than the five rows a preview shows) go to the
+ * model: in real questions such answers were mostly a long phrase whose words were all ANDed (#1660).
+ */
+export const MIN_FREE_WORKS = 6;
+
+/** To the model instead of this answer, which is kept for when the model has none, unless it found nothing. */
+function toModel<P extends TitlePreview>(tried: string[], weak: FreeAnswer<P>): FrontDoor<P> {
+  return { path: "model", tried: [...tried, weak.path], ...(weak.preview.count ? { weak } : {}) };
+}
+const tooFew = (p: TitlePreview) => typeof p.count === "number" && p.count < MIN_FREE_WORKS;
 
 const SEARCHED: Record<SearchField, string> = {
   "title-abstract-keywords": "titles, abstracts and keywords", title: "titles", abstract: "abstracts",
@@ -381,8 +397,9 @@ export interface FrontDoorOptions {
 /**
  * The deterministic pass, in order: an identifier; a pasted title that a lookup confirms, unless the input is the full
  * name of an institution, journal, funder or person; a Boolean search string that runs; plain keywords; else the model
- * (`tried` says what was tried, for the response's meta). `run` is chat.ts's runOql. An answer comes with its note to
- * the person.
+ * (`tried` says what was tried, for the response's meta). A search string or keywords that find almost nothing, a name
+ * with no works, and keywords that look like a name go to the model too, most with the free answer kept as `weak`
+ * (#1660). `run` is chat.ts's runOql. An answer comes with its note to the person.
  */
 export async function frontDoor<P extends TitlePreview>(text: string, run: (oql: string) => Promise<P>, opts: FrontDoorOptions = {}): Promise<FrontDoor<P>> {
   const tried: string[] = [];
@@ -420,7 +437,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   const b = booleanSearch(text);
   // names (and a sure name's works), keywords and the title's words are looked up beside the title, so none waits on
   // another
-  let plain: { found: Promise<Plain | null>; named: Promise<FrontDoor<P> | null> } | null = null;
+  let plain: { found: Promise<Plain | null>; named: Promise<FreeAnswer<P> | null> } | null = null;
   if (oa && !b && !t?.explicit) {
     const found = lookupPlain(oa, text);
     plain = { found, named: found.then((r) => (r ? nameAnswer<P>(oa, text, r) : null)) };
@@ -437,6 +454,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
       // ("Journal of Scholarly Publishing": a journal, and five works with that title)
       const r = plain && nameWords(text) <= MAX_NAME_WORDS ? await plain.found : null;
       const name = plain && r ? await plain.named : null;
+      if (name?.preview.count === 0) return toModel(["title"], name);
       if (name) return name;
       if (r?.reading?.route === "unsure") return { path: "model", tried: ["title", "name"] };
       const n = hit.preview.count ?? 0;
@@ -449,7 +467,8 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     const p = await run(b.oql);
     if (p.ok) {
       const note = `Your search string, run as written over ${SEARCHED[b.field]}${b.notes.length ? `; ${b.notes.join("; ")}` : ""}.`;
-      return { path: "search_string", oql: p.canonical ?? b.oql, preview: p, note };
+      const found: FreeAnswer<P> = { path: "search_string", oql: p.canonical ?? b.oql, preview: p, note };
+      return tooFew(p) ? toModel(tried, found) : found;
     }
     tried.push("search_string");
   }
@@ -457,6 +476,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   const r = await plain.found;
   if (!r) return { path: "model", tried: [...tried, "name"] };
   const name = await plain.named;
+  if (name?.preview.count === 0) return toModel(tried, name);
   if (name) return name;
   // a title pasted with a word missing or changed: the few works whose titles have all its words
   const nt = near ? await near : null;
@@ -471,7 +491,8 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     maybe = ` Did you mean the ${kindWord(m)} ${m.name} (${m.id})?`;
   }
   if (r.kw.count && r.kwSame && keywordsOk(text)) {
-    return { path: "keywords", oql: r.kw.canonical!, preview: r.kw, note: `Works with these words in the title, abstract or keywords.${maybe}` };
+    const found: FreeAnswer<P> = { path: "keywords", oql: r.kw.canonical!, preview: r.kw, note: `Works with these words in the title, abstract or keywords.${maybe}` };
+    return tooFew(r.kw) || r.nameLike ? toModel(tried, found) : found;
   }
   tried.push("keywords");
   return { path: "model", tried };
@@ -600,11 +621,13 @@ interface Plain {
    * against the box's 78); a mismatch goes to the model.
    */
   kwSame: boolean;
+  /** Keywords by the reading, but the lookups found people, a publisher or an institution by this name (looksLikeName). */
+  nameLike: boolean;
 }
 
 /**
- * Search the input as institutions, sources, funders and authors, and as keywords, all at once. Null when a lookup
- * failed, so what the input names is unknown (the model reads it). Never throws.
+ * Search the input as institutions, sources, funders, publishers and authors, and as keywords, all at once. Null when
+ * a lookup failed (publishers aside), so what the input names is unknown (the model reads it). Never throws.
  */
 async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
   const s = cleanSearchText(text);
@@ -620,13 +643,14 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
     .then(previewOf, (): TitlePreview => ({ ok: false }));
   const kwChecked = kwFound.then(async (k) => !k.ok || !k.canonical!.includes('"') || !keywordsOk(text)
     || (await runQuick(oa, k.canonical!)).count === k.count);
-  const [kw, kwSame, people, ...orgs] = await Promise.all([
+  const [kw, kwSame, people, publishers, ...orgs] = await Promise.all([
     kwFound, kwChecked,
     person ? search("/authors", ["display_name_alternatives"], 50) : Promise.resolve([]),
+    names ? search("/publishers", [], 10) : Promise.resolve([]),
     ...ORG_PATHS.map(([kind, path, alts]) => (names ? search(path, kind === "source" ? [...alts, "type"] : alts, 10) : Promise.resolve([]))),
   ]);
   if (!kw.ok || people === null || orgs.some((o) => o === null)) return null;
-  if (!names) return { reading: null, kw, kwSame };
+  if (!names) return { reading: null, kw, kwSame, nameLike: false };
   const cand = (kind: Candidate["kind"], x: any, other: string[]): Candidate => {
     const alts = other.flatMap((f) => (Array.isArray(x[f]) ? x[f] : x[f] ? [x[f]] : []));
     return {
@@ -637,11 +661,13 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
   };
   const orgCands = ORG_PATHS.flatMap(([kind, , other], i) => (orgs[i] as any[]).map((x) => cand(kind, x, other)));
   const peopleCands = (people as any[]).map((x) => cand("author", x, ["display_name_alternatives"]));
-  return { reading: readName(s, orgCands, peopleCands, kw.count ?? 0), kw, kwSame };
+  // a failed publisher search only means no publisher is known: the other lookups still read the input
+  const nameLike = looksLikeName(s, peopleCands, orgCands, (publishers ?? []).map((x: any) => cand("publisher", x, [])), kw.count ?? 0);
+  return { reading: readName(s, orgCands, peopleCands, kw.count ?? 0), kw, kwSame, nameLike };
 }
 
 /** The OQL and note for a name the input is sure to mean; null when it isn't one (keywords, unsure, or a failed run). */
-async function nameAnswer<P>(oa: Lookup, text: string, r: Plain): Promise<FrontDoor<P> | null> {
+async function nameAnswer<P>(oa: Lookup, text: string, r: Plain): Promise<FreeAnswer<P> | null> {
   const n = r.reading;
   if (!n || n.route === "keywords" || n.route === "unsure") return null;
   const typed = cleanSearchText(text).replace(/"/g, "");
