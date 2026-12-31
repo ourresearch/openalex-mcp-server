@@ -373,13 +373,22 @@ export function outcomeLine(
 /** Model outcomes that fall back to a keyword search on a fresh question (chat.ts's error texts); never a failed call. */
 const NO_QUERY_FALLBACK = /^The model declined this request|^The assistant stopped without a query|^The assistant ran out of steps without a query/;
 
+/**
+ * The front door sends about eight lookups at once, on the caller's own key, beside whatever their page is loading. One
+ * refused by the per-second limit and not sent again made a free search ("microplastics") a paid question to the model
+ * (#1660). Same number as the connector's (index.ts).
+ */
+const RATE_RETRIES = 4;
+
 async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEnv, deps: Deps, started: number): Promise<Response> {
   const key = callerKey(req);
   if (!key) return reply(401, { error: "Send your OpenAlex API key as \"Authorization: Bearer YOUR_KEY\"." }, 0);
   if (!env.ANTHROPIC_API_KEY && !deps.anthropic) return reply(503, { error: "The query writer isn't configured." }, 0);
 
   const anthropic = deps.anthropic ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const openalex = deps.openalex ?? new OpenAlexClient({ apiKey: key, baseUrl: env.OPENALEX_API_BASE, oqlStyle: env.OQL_STYLE, keyLabel: "your OpenAlex key" });
+  const openalex = deps.openalex ?? new OpenAlexClient({
+    apiKey: key, baseUrl: env.OPENALEX_API_BASE, oqlStyle: env.OQL_STYLE, keyLabel: "your OpenAlex key", rateRetries: RATE_RETRIES,
+  });
 
   // Before any model (frontDoor.ts): an identifier, the full name of an institution, journal, funder or person, a
   // pasted title a lookup confirms, a Boolean search string, or plain keywords. No model, so no model cost; the
