@@ -13,6 +13,8 @@ Authors are the big self-serve exception to the [ticket-based default](/access/f
 2. Go to your author page: search for your name and open the best match.
 3. Click **Claim** near the top of the page.
 
+**Sometimes we do it for you.** When you create an account and there's no doubt which profile is yours, we claim it for you and send you an email. That takes two things: the email address of your account is printed on two or more papers, all on one profile, and the profile has your name. Not you? The email has a link to unclaim it.
+
 There are three ways to prove the profile is yours. The first two are usually instant.
 
 - **A university email on your account.** If any verified email on your account is from a university, a research institute or a government agency, your claim is usually approved right away. At some universities, the claim window shows **Check my email** instead: click it, and within a few minutes we compare your email with the profile, which must be at that university now. At these universities the email alone isn't always enough. If it isn't, the claim window then asks for one of your papers instead, and **Check my email** doesn't come back for that profile. Your account can have several emails: keep your current one and add your university email in [Settings](https://openalex.org/settings). This is by far the easiest way.
