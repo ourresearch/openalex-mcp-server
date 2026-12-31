@@ -378,8 +378,12 @@ function toModel<P extends TitlePreview>(tried: string[], weak: FreeAnswer<P>): 
   return { path: "model", tried: [...tried, weak.path], ...(weak.preview.count ? { weak } : {}) };
 }
 
-/** Search syntax tokenize() passes over or takes for a word: an unknown [tag], "ti:kelp", +required, PubMed's and Ovid's SAME / WITH. */
-const OTHER_SYNTAX = /[[\]{}~]|\w:|(?:^|\s)\+\S|\b(?:SAME|WITH)\b/;
+/**
+ * Search syntax by its look, for the forms tokenize() passes over or takes for words: "KELP N3 BASALT" (proximity with no
+ * slash), "NEAR.", an unknown [tag], "ti:kelp", +required, PubMed's and Ovid's SAME / WITH. Overlaps with the tokenizer on
+ * purpose: a miss costs the person money, a false hit only keeps a free answer.
+ */
+const OTHER_SYNTAX = /["“”„‟«»*()[\]{}~]|\w\?\w|\w:|\b(?:AND|OR|NOT|NEAR|ADJ|SAME|WITH)\b|\b(?:NEAR|ADJ|W|PRE|N)\/?\d+\b|(?:^|\s)\+\S/;
 
 /**
  * True when the text is more than plain words to the tokenizer booleanSearch reads with: a quote, an operator, a field

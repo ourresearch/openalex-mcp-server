@@ -241,6 +241,7 @@ describe("weak free answers go to the model (oxjob #1660)", () => {
     "(kelp basalt)", "kelp | basalt", "kelp & basalt", "KELP AND BASALT", "kelp OR basalt", "kelp NOT basalt", '"kelp basalt"', "'kelp basalt'", "“kelp basalt”",
     '"kelp basalt"~3', "“kelp basalt”~3", 'stemmed "kelp basalt"', 'kelp ""', '"kelp basalt', "BRCA1[TI]", "KELP[TIAB] BASALT[TIAB]", '"kelp"[mesh]', "kelp (all fields)",
     "BRCA1 NEAR/3 BASALT", "BRCA1 W/3 BASALT", "BRCA1 PRE/3 BASALT", "BRCA1 N/3 BASALT", "BRCA1 NEAR BASALT", "BRCA1 ADJ3 BASALT", "BRCA1 ADJ BASALT",
+    "KELP N3 BASALT", "KELP W3 BASALT", "KELP PRE3 BASALT", "KELP ADJ/3 BASALT", "KELP NEAR3 BASALT", "KELP NEAR. BASALT", "KELP {BASALT}",
     "kelp basal*", "k?lp basalt", "kelp$ basalt", "kelp~ basalt", "+kelp +basalt", "BRCA1[gene]", "ti:kelp", "KELP SAME BASALT", "KELP WITH BASALT"];
   it("knows search syntax from plain words", () => {
     for (const text of SYNTAX) expect(hasSearchSyntax(text), text).toBe(true);
