@@ -402,7 +402,8 @@ export function looksLikeName(text: string, people: Candidate[], orgs: Candidate
   if (!words.length) return false;
   const least = words.length === 1 ? kw : PERSON_SHARE * kw;
   if (publishers.some((c) => c.exact && c.works > least)) return true;
-  if (words.length > MAX_NAME_LIKE_WORDS) return false;
+  // a possessive is an eponym, not a name ("Hashimoto's"); its "s" would match the initial of any S. Hashimoto
+  if (words.length > MAX_NAME_LIKE_WORDS || /['’]s(?!\p{L})/iu.test(text)) return false;
   const carries = (c: Candidate) => {
     const name = new Set(titleWords(c.name));
     return words.every((w) => name.has(w));

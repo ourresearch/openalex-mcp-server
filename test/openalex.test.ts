@@ -64,15 +64,15 @@ describe("OpenAlexClient", () => {
 
 describe("a per-second limit (oxjob #3401)", () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
-  const refusedTimes = (n: number, status = 429, reason: string | undefined = "broad_boolean_query") => {
+  const refusedTimes = (n: number, status = 429, reason: string | undefined = "broad_boolean_query", wait = "1") => {
     let sent = 0;
     const at: number[] = [];
-    vi.stubGlobal("fetch", vi.fn(async () => { at.push(Date.now()); return ++sent <= n ? jsonResponse(status, { message: "slow down", reason }, { "retry-after": "1" }) : jsonResponse(200, { ok: true }); }));
+    vi.stubGlobal("fetch", vi.fn(async () => { at.push(Date.now()); return ++sent <= n ? jsonResponse(status, { message: "slow down", reason }, { "retry-after": wait }) : jsonResponse(200, { ok: true }); }));
     return at;
   };
-  const run = async (n: number, opts = {}, status = 429, reason?: string) => {
+  const run = async (n: number, opts = {}, status = 429, reason?: string, wait?: string) => {
     vi.useFakeTimers();
-    const at = refusedTimes(n, status, reason);
+    const at = refusedTimes(n, status, reason, wait);
     const done = new OpenAlexClient({ apiKey: "k", ...opts }).get("/works").then(() => "ok", (e) => e.status);
     await vi.runAllTimersAsync();
     return { answer: await done, at };
@@ -87,8 +87,13 @@ describe("a per-second limit (oxjob #3401)", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     const { answer, at } = await run(4, { rateRetries: 4 });
     expect(answer).toBe("ok");
-    expect(at.slice(1).map((t, i) => t - at[i])).toEqual([1500, 2000, 2500, 3000]);
+    expect(at.slice(1).map((t, i) => t - at[i])).toEqual([1250, 1500, 1750, 2000]);
     expect(await run(5, { rateRetries: 4 }).then((r) => [r.answer, r.at.length])).toEqual([429, 5]);
+  });
+  it("still spreads the retries when told to wait 3 s, the longest it waits", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const { answer, at } = await run(2, { rateRetries: 3 }, 429, "requests_per_second", "3");
+    expect([answer, ...at.slice(1).map((t, i) => t - at[i])]).toEqual(["ok", 3250, 3500]);
   });
   it("rateRetries changes nothing for a server error: one more try", async () => {
     expect(await run(2, { rateRetries: 4 }, 503).then((r) => [r.answer, r.at.length])).toEqual([503, 2]);

@@ -16,9 +16,9 @@
  *   route "title" / "search_string": a pasted title or a Boolean search string, answered with no model (frontDoor.ts);
  *     "title" also answers a citation's shorthand ("Tian 2023 (Food Chemistry)"), with meta.path "citation"
  *   route "id" / "name" / "keywords": an identifier, the full name of one institution, journal, funder or person, or
- *     plain keywords, answered with no model (plainInput.ts); never on a follow-up. Keywords or a search string that
- *     find almost nothing, and keywords that look like a name, go to the model; if it has no answer, they answer
- *     after all, free, with the model's error in meta.model_error (#1660)
+ *     plain keywords, answered with no model (plainInput.ts); never on a follow-up. Keywords that find almost nothing
+ *     or look like a name go to the model; if it has no answer, they answer after all, free, with the model's error
+ *     in meta.model_error (#1660)
  *   route "help_desk": a how-to with no subject, answered from help.openalex.org: {answer, link}, oql null (router.ts)
  *   route "query": the agent's query, plus left_out (a second question left out), out_of_reach and howto when they apply
  *   route "ask": no query; `note` asks the person something back ("whose works?"), free
@@ -376,9 +376,9 @@ const NO_QUERY_FALLBACK = /^The model declined this request|^The assistant stopp
 /**
  * The front door sends about eight lookups at once, on the caller's own key, beside whatever their page is loading. One
  * refused by the per-second limit and not sent again made a free search ("microplastics") a paid question to the model
- * (#1660). Same number as the connector's (index.ts).
+ * (#1660). Only the front door's calls get this many: the agent's come a few at a time and keep the one retry.
  */
-const RATE_RETRIES = 4;
+const FRONT_DOOR_RATE_RETRIES = 3;
 
 async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEnv, deps: Deps, started: number): Promise<Response> {
   const key = callerKey(req);
@@ -386,17 +386,18 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   if (!env.ANTHROPIC_API_KEY && !deps.anthropic) return reply(503, { error: "The query writer isn't configured." }, 0);
 
   const anthropic = deps.anthropic ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const openalex = deps.openalex ?? new OpenAlexClient({
-    apiKey: key, baseUrl: env.OPENALEX_API_BASE, oqlStyle: env.OQL_STYLE, keyLabel: "your OpenAlex key", rateRetries: RATE_RETRIES,
-  });
+  const client = (rateRetries?: number) => deps.openalex
+    ?? new OpenAlexClient({ apiKey: key, baseUrl: env.OPENALEX_API_BASE, oqlStyle: env.OQL_STYLE, keyLabel: "your OpenAlex key", rateRetries });
+  const openalex = client();
+  const doorApi = client(FRONT_DOOR_RATE_RETRIES);
 
   // Before any model (frontDoor.ts): an identifier, the full name of an institution, journal, funder or person, a
   // pasted title a lookup confirms, a Boolean search string, or plain keywords. No model, so no model cost; the
   // searches themselves are charged by the proxy like any call. A follow-up gets only the title and Boolean checks.
   // "my papers": who is asking, looked up beside the front door (the agent waits for whatever is left of it)
   const mePending = asksAboutOwnWorks(parsed) ? claimedAuthor(key, env.USERS_API_BASE, openalex, deps.fetchImpl) : Promise.resolve(undefined);
-  const door = await frontDoor(parsed.text, (q) => runOql(openalex, q), {
-    oa: openalex, followUp: !!parsed.currentQuery, oneWordNames: env.ONE_WORD_NAMES === "keywords",
+  const door = await frontDoor(parsed.text, (q) => runOql(doorApi, q), {
+    oa: doorApi, followUp: !!parsed.currentQuery, oneWordNames: env.ONE_WORD_NAMES === "keywords",
   });
   const free = (a: FreeAnswer<Preview>, meta: Record<string, unknown>) => reply(200, {
     // a citation's shorthand answers under the route "title", which clients already show as a query
@@ -467,7 +468,7 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   }
   if (!answer && !followUp && NO_QUERY_FALLBACK.test(error ?? "")) {
     // the model declined or wrote no query: the person's words as a keyword search, free, rather than a red error
-    const kw = await keywordFallback(openalex, parsed.text);
+    const kw = await keywordFallback(doorApi, parsed.text);
     if (kw) {
       return reply(200, {
         text: parsed.text, route: "keywords", oql: kw.oql, sort: null,

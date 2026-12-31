@@ -204,6 +204,11 @@ describe("looksLikeName (oxjob #1660)", () => {
       expect(looksLikeName(w, [person(`Ann ${w}`, 900), person(`Bo ${w}`, 700)], [], [], kw), w).toBe(false);
     }
   });
+  it("never takes a possessive: an eponym, whose s is anyone's initial", () => {
+    expect(looksLikeName("Ostrova's", [person("S. Ostrova", 900)], [], [], 100)).toBe(false);
+    expect(looksLikeName("ostrova’s disease", [person("S. Ostrova Disease", 900)], [], [], 100)).toBe(false);
+    expect(looksLikeName("O'Strova", [person("Ann O'Strova", 900)], [], [], 100)).toBe(true);
+  });
   it("takes a publisher's exact name, or one word of an institution's, when it outweighs the keywords", () => {
     const press = [org("publisher", "Northern Fjord Press", 90000)];
     expect(looksLikeName("northern fjord press", [], [], press, 5000)).toBe(true);
@@ -223,13 +228,12 @@ describe("weak free answers go to the model (oxjob #1660)", () => {
       .toMatchObject({ path: "model", tried: ["keywords"], weak: { path: "keywords", oql: "get works about (bauhinia nanoparticles)", preview: { count: few } } });
     expect(await frontDoor("bauhinia nanoparticles", noRun, { oa: fakeApi({}, MIN_FREE_WORKS) })).toMatchObject({ path: "keywords" });
   });
-  it("does the same for a search string, on a follow-up too, and keeps nothing when it found 0 works", async () => {
+  it("leaves a search string as written, however few works it finds, on a follow-up too", async () => {
     const run = (count: number) => async (q: string) => ({ ok: true, count, canonical: q, top_rows: [] });
-    for (const followUp of [false, true]) {
-      const door = (count: number) => frontDoor('"kelp" AND "basalt"', run(count), { oa: fakeApi({}, 9), followUp });
-      expect(await door(1)).toMatchObject({ path: "model", tried: ["search_string"], weak: { path: "search_string" } });
-      expect(await door(0)).toEqual({ path: "model", tried: ["search_string"] });
-      expect(await door(MIN_FREE_WORKS)).toMatchObject({ path: "search_string" });
+    for (const text of ['"kelp" AND "basalt"', "TITLE-ABS-KEY(kelp AND basalt)", "kelp[tiab] NOT basalt[tiab]", '"kelp on basalt"']) {
+      for (const followUp of [false, true]) for (const count of [0, 1, 4]) {
+        expect(await frontDoor(text, run(count), { oa: fakeApi({}, 9), followUp }), text).toMatchObject({ path: "search_string", preview: { count } });
+      }
     }
   });
   it("sends a name with no works on, and keeps a name with one", async () => {
@@ -248,6 +252,15 @@ describe("weak free answers go to the model (oxjob #1660)", () => {
     const ok = fakeApi({}, 16050);
     const down: Lookup = { ...ok, async get(path: string, params: any) { if (path === "/publishers") throw new Error("down"); return ok.get(path, params); } };
     expect(await frontDoor("kelp", noRun, { oa: down })).toMatchObject({ path: "keywords" });
+    // one that never answers holds nothing up for long
+    const stuck: Lookup = { ...ok, async get(path: string, params: any) { return path === "/publishers" ? new Promise(() => {}) : ok.get(path, params); } };
+    expect(await frontDoor("kelp", noRun, { oa: stuck })).toMatchObject({ path: "keywords" });
+    // and a question in prose never asks for publishers
+    const asked: string[] = [];
+    const spy: Lookup = { ...ok, async get(path: string, params: any) { asked.push(path); return ok.get(path, params); } };
+    await frontDoor("which countries publish the most about kelp", noRun, { oa: spy });
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked).not.toContain("/publishers");
   });
 });
 

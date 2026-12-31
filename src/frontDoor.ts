@@ -367,8 +367,9 @@ export type FrontDoor<P> =
   | { path: "model"; tried: string[]; weak?: FreeAnswer<P> };
 
 /**
- * A search string or keywords that find fewer works than this (no more than the five rows a preview shows) go to the
- * model: in real questions such answers were mostly a long phrase whose words were all ANDed (#1660).
+ * Plain keywords that find fewer works than this (no more than the five rows a preview shows) go to the model: in real
+ * questions such answers were mostly a long phrase whose words were all ANDed (#1660). Never a search string: whoever
+ * types quotes, AND, OR, NOT or a field tag may well be after the one work it finds, or want to know there is none.
  */
 export const MIN_FREE_WORKS = 6;
 
@@ -376,7 +377,9 @@ export const MIN_FREE_WORKS = 6;
 function toModel<P extends TitlePreview>(tried: string[], weak: FreeAnswer<P>): FrontDoor<P> {
   return { path: "model", tried: [...tried, weak.path], ...(weak.preview.count ? { weak } : {}) };
 }
-const tooFew = (p: TitlePreview) => typeof p.count === "number" && p.count < MIN_FREE_WORKS;
+
+/** How long the free answers wait for the publisher lookup, which only helps tell a name from a topic: one try. */
+const PUBLISHER_WAIT_MS = 1000;
 
 const SEARCHED: Record<SearchField, string> = {
   "title-abstract-keywords": "titles, abstracts and keywords", title: "titles", abstract: "abstracts",
@@ -397,9 +400,8 @@ export interface FrontDoorOptions {
 /**
  * The deterministic pass, in order: an identifier; a pasted title that a lookup confirms, unless the input is the full
  * name of an institution, journal, funder or person; a Boolean search string that runs; plain keywords; else the model
- * (`tried` says what was tried, for the response's meta). A search string or keywords that find almost nothing, a name
- * with no works, and keywords that look like a name go to the model too, most with the free answer kept as `weak`
- * (#1660). `run` is chat.ts's runOql. An answer comes with its note to the person.
+ * (`tried` says what was tried, for the response's meta). Keywords that find almost nothing or look like a name, and a
+ * name with no works, go to the model too, most with the free answer kept as `weak` (#1660). `run` is chat.ts's runOql. An answer comes with its note to the person.
  */
 export async function frontDoor<P extends TitlePreview>(text: string, run: (oql: string) => Promise<P>, opts: FrontDoorOptions = {}): Promise<FrontDoor<P>> {
   const tried: string[] = [];
@@ -454,8 +456,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
       // ("Journal of Scholarly Publishing": a journal, and five works with that title)
       const r = plain && nameWords(text) <= MAX_NAME_WORDS ? await plain.found : null;
       const name = plain && r ? await plain.named : null;
-      if (name?.preview.count === 0) return toModel(["title"], name);
-      if (name) return name;
+      if (name && name.preview.count !== 0) return name;   // a name with no works: the paper is the better answer
       if (r?.reading?.route === "unsure") return { path: "model", tried: ["title", "name"] };
       const n = hit.preview.count ?? 0;
       return { path: "title", oql: hit.oql, preview: hit.preview, note: n === 1 ? "The paper with this title." : `The ${n} works with this title.` };
@@ -467,8 +468,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
     const p = await run(b.oql);
     if (p.ok) {
       const note = `Your search string, run as written over ${SEARCHED[b.field]}${b.notes.length ? `; ${b.notes.join("; ")}` : ""}.`;
-      const found: FreeAnswer<P> = { path: "search_string", oql: p.canonical ?? b.oql, preview: p, note };
-      return tooFew(p) ? toModel(tried, found) : found;
+      return { path: "search_string", oql: p.canonical ?? b.oql, preview: p, note };
     }
     tried.push("search_string");
   }
@@ -492,7 +492,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   }
   if (r.kw.count && r.kwSame && keywordsOk(text)) {
     const found: FreeAnswer<P> = { path: "keywords", oql: r.kw.canonical!, preview: r.kw, note: `Works with these words in the title, abstract or keywords.${maybe}` };
-    return tooFew(r.kw) || r.nameLike ? toModel(tried, found) : found;
+    return r.kw.count < MIN_FREE_WORKS || r.nameLike ? toModel(tried, found) : found;
   }
   tried.push("keywords");
   return { path: "model", tried };
@@ -646,7 +646,9 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
   const [kw, kwSame, people, publishers, ...orgs] = await Promise.all([
     kwFound, kwChecked,
     person ? search("/authors", ["display_name_alternatives"], 50) : Promise.resolve([]),
-    names ? search("/publishers", [], 10) : Promise.resolve([]),
+    names && keywordsOk(text)
+      ? Promise.race([search("/publishers", [], 10), new Promise<null>((r) => setTimeout(() => r(null), PUBLISHER_WAIT_MS))])
+      : Promise.resolve([]),
     ...ORG_PATHS.map(([kind, path, alts]) => (names ? search(path, kind === "source" ? [...alts, "type"] : alts, 10) : Promise.resolve([]))),
   ]);
   if (!kw.ok || people === null || orgs.some((o) => o === null)) return null;
@@ -661,7 +663,7 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
   };
   const orgCands = ORG_PATHS.flatMap(([kind, , other], i) => (orgs[i] as any[]).map((x) => cand(kind, x, other)));
   const peopleCands = (people as any[]).map((x) => cand("author", x, ["display_name_alternatives"]));
-  // a failed publisher search only means no publisher is known: the other lookups still read the input
+  // a failed or late publisher search only means no publisher is known: the other lookups still read the input
   const nameLike = looksLikeName(s, peopleCands, orgCands, (publishers ?? []).map((x: any) => cand("publisher", x, [])), kw.count ?? 0);
   return { reading: readName(s, orgCands, peopleCands, kw.count ?? 0), kw, kwSame, nameLike };
 }

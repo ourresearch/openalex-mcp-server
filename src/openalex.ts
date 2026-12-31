@@ -155,8 +155,9 @@ export class OpenAlexClient {
         if (!(e instanceof OpenAlexError && e.transient)) throw e;
         const tries = PER_SECOND_REASONS.has(e.body?.reason) ? this.rateRetries : 1;
         if (tried >= tries) throw e;
-        const spread = tries > 1 ? Math.random() * 1000 * (tried + 1) : 200;
-        await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000 + spread)));
+        // the random part goes on top of the wait asked for (3 s at most), so it still spreads requests told to wait 3 s
+        const spread = tries > 1 ? Math.random() * Math.min(2000, 500 * (tried + 1)) : 200;
+        await new Promise((r) => setTimeout(r, Math.min(3000, (e.retryAfterSeconds ?? 1) * 1000) + spread));
       }
     }
   }

@@ -192,28 +192,25 @@ describe("handle", () => {
 
   it("falls back on the front door's weak answer, free, when the model has none (#1660)", async () => {
     const works = (count: number) => ({ ...fakeOpenAlex(),
-      async post() { return { meta: { count }, results: [{ id: "https://openalex.org/W1", display_name: "Kelp on basalt" }] }; } });
+      async get(path: string) { return path === "/works" ? { meta: { count, x_query: { x_new_oql: "get works about (kelp basalt)" } }, results: [] } : { results: [] }; } });
     const failing = (status: number, type: string) => ({ messages: { async create() { throw Object.assign(new Error(`${status} ${type}`), { status, error: { error: { type } } }); } } });
     const region = failing(403, "forbidden");
     const down = failing(500, "api_error");
-    const ask = (anthropic: any, count: number, more: any = {}) => handle(
-      post({ text: '"kelp" AND "basalt"', ...more }), { OPENALEX_API_BASE: BASE }, { anthropic, openalex: works(count), guide: "G", route: DATA });
+    const ask = (anthropic: any, count: number) => handle(
+      post({ text: "kelp basalt" }), { OPENALEX_API_BASE: BASE }, { anthropic, openalex: works(count), guide: "G", route: DATA });
     for (const anthropic of [region, down, fakeAnthropic([[]])]) {
-      for (const more of [{}, { current_query: "get works about kelp" }]) {
-        const res = await ask(anthropic, 1, more);
-        expect(res.status).toBe(200);
-        expect(res.headers.get("X-Credits-Cost")).toBe("0");
-        const body: any = await res.json();
-        expect(body).toMatchObject({ route: "search_string", count: 1, meta: { path: "search_string", tried: ["search_string"], cost: { credits: 0, usd: 0 } } });
-        expect(body.note).toContain("run as written");
-        expect(body.meta.model_error).toBeTruthy();
-      }
+      const res = await ask(anthropic, 1);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("X-Credits-Cost")).toBe("0");
+      const body: any = await res.json();
+      expect(body).toMatchObject({ route: "keywords", oql: "get works about (kelp basalt)", count: 1, meta: { path: "keywords", tried: ["keywords"], cost: { credits: 0, usd: 0 } } });
+      expect(body.meta.model_error).toBeTruthy();
     }
     // a weak answer that found nothing is no net: these replies stay as they were
     expect(await (await ask(region, 0)).json()).toMatchObject({ route: "unavailable", note: REFUSED_HERE_NOTE });
     expect((await ask(down, 0)).status).toBe(502);
     // the model's own answer wins when it has one
-    expect(await (await ask(fakeAnthropic([[SUBMIT]]), 1)).json()).toMatchObject({ route: "query", meta: { path: "model", tried: ["search_string"] } });
+    expect(await (await ask(fakeAnthropic([[SUBMIT]]), 1)).json()).toMatchObject({ route: "query", meta: { path: "model", tried: ["keywords"] } });
   });
 
   it("logs a thrown request as a 500 and logs nothing without a logger", async () => {
