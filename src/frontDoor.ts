@@ -378,12 +378,21 @@ function toModel<P extends TitlePreview>(tried: string[], weak: FreeAnswer<P>): 
   return { path: "model", tried: [...tried, weak.path], ...(weak.preview.count ? { weak } : {}) };
 }
 
+/** Search syntax tokenize() passes over or takes for a word: an unknown [tag], "ti:kelp", +required, PubMed's and Ovid's SAME / WITH. */
+const OTHER_SYNTAX = /[[\]{}~]|\w:|(?:^|\s)\+\S|\b(?:SAME|WITH)\b/;
+
 /**
- * Search syntax anywhere in the text: quotes, a wildcard, parentheses, a field tag or code, proximity, an operator in
- * capitals. Some of it reaches the keywords rather than booleanSearch ('"kelp basalt"~3', "BRCA1[TI]"); it too is
- * someone's exact search, so its keywords answer free whatever they find.
+ * True when the text is more than plain words to the tokenizer booleanSearch reads with: a quote, an operator, a field
+ * tag or code, proximity, a wildcard, parentheses, or something it can't read. Some of it reaches the keywords rather
+ * than booleanSearch ('"kelp basalt"~3', "BRCA1[TI]", "TI=BRCA1"); it too is someone's exact search, so its keywords
+ * answer free whatever they find.
  */
-const SEARCH_SYNTAX = /["“”„‟«»*()[\]{}~]|\w\?\w|\w:|\b(?:AND|OR|NOT|NEAR|ADJ|SAME|WITH)\b|\b(?:NEAR|ADJ|W|PRE|N)\/?\d+\b/;
+export function hasSearchSyntax(text: string): boolean {
+  const notes = new Set<string>();
+  const toks = tokenize(cleanSearchText(text), notes);
+  return !toks || notes.size > 0 || OTHER_SYNTAX.test(text)
+    || toks.some((t) => t.t !== "term" || t.quoted || t.stemmed || t.field !== undefined || /["*?]/.test(t.v));
+}
 
 /** How long the free answers wait for the publisher lookup, which only helps tell a name from a topic: one try. */
 const PUBLISHER_WAIT_MS = 1000;
@@ -499,7 +508,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   }
   if (r.kw.count && r.kwSame && keywordsOk(text)) {
     const found: FreeAnswer<P> = { path: "keywords", oql: r.kw.canonical!, preview: r.kw, note: `Works with these words in the title, abstract or keywords.${maybe}` };
-    if (SEARCH_SYNTAX.test(text)) return found;
+    if (hasSearchSyntax(text)) return found;
     return r.kw.count < MIN_FREE_WORKS || r.nameLike ? toModel(tried, found) : found;
   }
   tried.push("keywords");

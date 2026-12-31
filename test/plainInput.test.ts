@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { abbreviates, abbreviationSearch, citationOql, citationShorthand, doisOql, keywordsOk, listedDois, looksLikeName, parseId, readName, sameJournal, sameName, type Candidate } from "../src/plainInput";
-import { MIN_FREE_WORKS, frontDoor, nearTitle, type Lookup } from "../src/frontDoor";
+import { MIN_FREE_WORKS, frontDoor, hasSearchSyntax, nearTitle, type Lookup } from "../src/frontDoor";
 
 describe("parseId", () => {
   it("reads one identifier, in its common forms", () => {
@@ -236,17 +236,33 @@ describe("weak free answers go to the model (oxjob #1660)", () => {
       }
     }
   });
-  it("leaves search syntax that is searched as keywords alone too, however few works it finds", async () => {
+  // one of each form tokenize() reads, then forms it doesn't know
+  const SYNTAX = ["TITLE-ABS-KEY(kelp basalt)", "TS=(kelp basalt)", "TI=BRCA1", "TS=KELP", 'AB="kelp basalt"', "PY=2020", "AUTH(ostrova)", "PUBYEAR > 2015 kelp",
+    "(kelp basalt)", "kelp | basalt", "kelp & basalt", "KELP AND BASALT", "kelp OR basalt", "kelp NOT basalt", '"kelp basalt"', "'kelp basalt'", "“kelp basalt”",
+    '"kelp basalt"~3', "“kelp basalt”~3", 'stemmed "kelp basalt"', 'kelp ""', '"kelp basalt', "BRCA1[TI]", "KELP[TIAB] BASALT[TIAB]", '"kelp"[mesh]', "kelp (all fields)",
+    "BRCA1 NEAR/3 BASALT", "BRCA1 W/3 BASALT", "BRCA1 PRE/3 BASALT", "BRCA1 N/3 BASALT", "BRCA1 NEAR BASALT", "BRCA1 ADJ3 BASALT", "BRCA1 ADJ BASALT",
+    "kelp basal*", "k?lp basalt", "kelp$ basalt", "kelp~ basalt", "+kelp +basalt", "BRCA1[gene]", "ti:kelp", "KELP SAME BASALT", "KELP WITH BASALT"];
+  it("knows search syntax from plain words", () => {
+    for (const text of SYNTAX) expect(hasSearchSyntax(text), text).toBe(true);
+    for (const text of ["kelp", "kelp basalt", "KELP BASALT", "Maria Ostrova", "COVID-19 vaccine", "Sjögren's syndrome", "O'Strova", "kelp, basalt", "kelp and basalt",
+      "a long phrase with many words not in quotes", "BRCA1", "vitamin B12", "海带 玄武岩", "input/output models"]) expect(hasSearchSyntax(text), text).toBe(false);
+  });
+  it("never gives up a free answer to search syntax, however few works it finds", async () => {
     const people = [{ id: "https://openalex.org/A5000000001", display_name: "Kelp Basalt Ostrova", works_count: 900 }];
-    for (const text of ['"kelp basalt"~3', "“kelp basalt”~3", "BRCA1[TI]", "KELP[TIAB] BASALT[TIAB]", "kelp basal*", "BRCA1 NEAR/3 BASALT"]) {
+    let free = 0;
+    for (const text of SYNTAX) {
       for (const count of [1, 5]) {
         // the API gives the search and its echo the same count (kwSame)
         const oa: Lookup = { ...fakeApi({ "/authors": people }, count), async post(body: any) { return { meta: { count, x_query: { x_new_oql: body.oql } }, results: [] }; } };
         const d = await frontDoor(text, async (q: string) => ({ ok: true, count, canonical: q, top_rows: [] }), { oa });
-        expect(d.path, text).not.toBe("model");
-        expect(d, text).toMatchObject({ preview: { count } });
+        // to the model only when the free step had no answer at all, as before #1660: never one held back
+        if (d.path === "model") expect(d.weak, text).toBeUndefined();
+        else { free++; expect(d, text).toMatchObject({ preview: { count } }); }
       }
     }
+    expect(free).toBeGreaterThan(40);
+    const plain = await frontDoor("kelp basalt", noRun, { oa: fakeApi({}, 1) });
+    expect(plain).toMatchObject({ path: "model", weak: { path: "keywords" } });
   });
   it("asks for publishers once, never again", async () => {
     const once: string[] = [];
