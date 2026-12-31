@@ -236,6 +236,24 @@ describe("weak free answers go to the model (oxjob #1660)", () => {
       }
     }
   });
+  it("leaves search syntax that is searched as keywords alone too, however few works it finds", async () => {
+    const people = [{ id: "https://openalex.org/A5000000001", display_name: "Kelp Basalt Ostrova", works_count: 900 }];
+    for (const text of ['"kelp basalt"~3', "“kelp basalt”~3", "BRCA1[TI]", "KELP[TIAB] BASALT[TIAB]", "kelp basal*", "BRCA1 NEAR/3 BASALT"]) {
+      for (const count of [1, 5]) {
+        // the API gives the search and its echo the same count (kwSame)
+        const oa: Lookup = { ...fakeApi({ "/authors": people }, count), async post(body: any) { return { meta: { count, x_query: { x_new_oql: body.oql } }, results: [] }; } };
+        const d = await frontDoor(text, async (q: string) => ({ ok: true, count, canonical: q, top_rows: [] }), { oa });
+        expect(d.path, text).not.toBe("model");
+        expect(d, text).toMatchObject({ preview: { count } });
+      }
+    }
+  });
+  it("asks for publishers once, never again", async () => {
+    const once: string[] = [];
+    const ok = fakeApi({}, 16050);
+    await frontDoor("kelp", noRun, { oa: { ...ok, async get(path: string, params: any, opts?: any) { if (opts?.once) once.push(path); return ok.get(path, params); } } });
+    expect(once).toEqual(["/publishers"]);
+  });
   it("sends a name with no works on, and keeps a name with one", async () => {
     const person = { id: "https://openalex.org/A5000000001", display_name: "Maria Ostrova", works_count: 40 };
     const api = (count: number): Lookup => ({ ...fakeApi({ "/authors": [person] }, 5),

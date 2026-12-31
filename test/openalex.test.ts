@@ -90,6 +90,11 @@ describe("a per-second limit (oxjob #3401)", () => {
     expect(at.slice(1).map((t, i) => t - at[i])).toEqual([1250, 1500, 1750, 2000]);
     expect(await run(5, { rateRetries: 4 }).then((r) => [r.answer, r.at.length])).toEqual([429, 5]);
   });
+  it("a get marked once is never sent again", async () => {
+    const at = refusedTimes(1, 429, "requests_per_second");
+    expect(await new OpenAlexClient({ apiKey: "k", rateRetries: 3 }).get("/publishers", {}, { once: true }).catch((e) => e.status)).toBe(429);
+    expect(at.length).toBe(1);
+  });
   it("still spreads the retries when told to wait 3 s, the longest it waits", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     const { answer, at } = await run(2, { rateRetries: 3 }, 429, "requests_per_second", "3");

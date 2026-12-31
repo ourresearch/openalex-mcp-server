@@ -152,7 +152,7 @@ export const TOOLS: Anthropic.Tool[] = [
 
 /** The OpenAlex calls the agent needs (OpenAlexClient satisfies it; tests pass a fake). */
 export interface OpenAlexLike {
-  get(path: string, params?: Record<string, string | number | boolean | undefined | null>): Promise<any>;
+  get(path: string, params?: Record<string, string | number | boolean | undefined | null>, opts?: { once?: boolean }): Promise<any>;
   post(body: Record<string, any>): Promise<any>;
   checkOql(oql: string, style?: string): Promise<any>;
 }

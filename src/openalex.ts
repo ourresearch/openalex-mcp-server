@@ -133,8 +133,12 @@ export class OpenAlexClient {
     return url.toString();
   }
 
-  /** GET, sent again on transient failures (query timeout, a per-second limit, 5xx): see retrying(). */
-  async get<T = any>(path: string, params: Params = {}): Promise<T> {
+  /**
+   * GET, sent again on transient failures (query timeout, a per-second limit, 5xx): see retrying(). `once`: never sent
+   * again, for a call the answer can do without.
+   */
+  async get<T = any>(path: string, params: Params = {}, opts: { once?: boolean } = {}): Promise<T> {
+    if (opts.once && !this.privateRequests) return this.getOnce<T>(path, params);
     if (this.privateRequests) {
       const { pathname, search } = new URL(this.buildUrl(path, params));
       const body = JSON.stringify({ path: pathname + search });

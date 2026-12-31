@@ -378,6 +378,13 @@ function toModel<P extends TitlePreview>(tried: string[], weak: FreeAnswer<P>): 
   return { path: "model", tried: [...tried, weak.path], ...(weak.preview.count ? { weak } : {}) };
 }
 
+/**
+ * Search syntax anywhere in the text: quotes, a wildcard, parentheses, a field tag or code, proximity, an operator in
+ * capitals. Some of it reaches the keywords rather than booleanSearch ('"kelp basalt"~3', "BRCA1[TI]"); it too is
+ * someone's exact search, so its keywords answer free whatever they find.
+ */
+const SEARCH_SYNTAX = /["“”„‟«»*()[\]{}~]|\w\?\w|\w:|\b(?:AND|OR|NOT|NEAR|ADJ|SAME|WITH)\b|\b(?:NEAR|ADJ|W|PRE|N)\/?\d+\b/;
+
 /** How long the free answers wait for the publisher lookup, which only helps tell a name from a topic: one try. */
 const PUBLISHER_WAIT_MS = 1000;
 
@@ -492,6 +499,7 @@ export async function frontDoor<P extends TitlePreview>(text: string, run: (oql:
   }
   if (r.kw.count && r.kwSame && keywordsOk(text)) {
     const found: FreeAnswer<P> = { path: "keywords", oql: r.kw.canonical!, preview: r.kw, note: `Works with these words in the title, abstract or keywords.${maybe}` };
+    if (SEARCH_SYNTAX.test(text)) return found;
     return r.kw.count < MIN_FREE_WORKS || r.nameLike ? toModel(tried, found) : found;
   }
   tried.push("keywords");
@@ -632,8 +640,8 @@ interface Plain {
 async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
   const s = cleanSearchText(text);
   const words = nameWords(text);
-  const search = (path: string, select: string[], perPage: number) =>
-    oa.get(path, { search: s, per_page: perPage, select: ["id", "display_name", "works_count", ...select].join(",") })
+  const search = (path: string, select: string[], perPage: number, once = false) =>
+    oa.get(path, { search: s, per_page: perPage, select: ["id", "display_name", "works_count", ...select].join(",") }, { once })
       .then((d: any) => (Array.isArray(d?.results) ? d.results : []))
       .catch(() => null);
   const names = words <= MAX_NAME_WORDS;
@@ -647,7 +655,7 @@ async function lookupPlain(oa: Lookup, text: string): Promise<Plain | null> {
     kwFound, kwChecked,
     person ? search("/authors", ["display_name_alternatives"], 50) : Promise.resolve([]),
     names && keywordsOk(text)
-      ? Promise.race([search("/publishers", [], 10), new Promise<null>((r) => setTimeout(() => r(null), PUBLISHER_WAIT_MS))])
+      ? Promise.race([search("/publishers", [], 10, true), new Promise<null>((r) => setTimeout(() => r(null), PUBLISHER_WAIT_MS))])
       : Promise.resolve([]),
     ...ORG_PATHS.map(([kind, path, alts]) => (names ? search(path, kind === "source" ? [...alts, "type"] : alts, 10) : Promise.resolve([]))),
   ]);
