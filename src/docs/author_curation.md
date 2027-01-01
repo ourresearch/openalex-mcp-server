@@ -4,13 +4,13 @@ OpenAlex assigns [authors](/data/authors/) to works automatically, but sometimes
 Author curation lets you fix that: sign in, tell us what's wrong, and we'll make the change.
 
 > [!claude]
-> You can do all of this in conversation, no code: *"Remove the works on my OpenAlex profile that aren't mine, and add these three DOIs."* Claude claims the profile if needed, submits the curations and tracks them. Your own profile only. Set up once: [Using OpenAlex with an AI assistant](/how-to/ai-assistants/).
+> You can do almost all of this in conversation, no code (not the current institution yet): *"Remove the works on my OpenAlex profile that aren't mine, and add these three DOIs."* Claude claims the profile if needed, submits the curations and tracks them. Your own profile only. Set up once: [Using OpenAlex with an AI assistant](/how-to/ai-assistants/).
 
 This page covers the API mechanics; for the self-serve workflow (claiming your profile, split and merge, using AI agents), see [Fixing errors: Authors](/access/fixing-errors/authors/).
 
 ## What you can curate
 
-Four corrections are available. The first two correct the authors attributed to a [work](/data/works/); the other two correct fields on an author profile. (Site curators can correct more; see [what you can curate](/data/curations/#what-you-can-curate).)
+Five corrections are available. The first two correct the authors attributed to a [work](/data/works/); the other three set fields on an author profile. (Site curators can correct more; see [what you can curate](/data/curations/#what-you-can-curate).)
 
 | Action                 | Description                                                |
 | ---------------------- | ---------------------------------------------------------- |
@@ -18,6 +18,7 @@ Four corrections are available. The first two correct the authors attributed to 
 | `remove from work`     | Detach a work that isn't yours                             |
 | `modify display_name`  | Update the `display_name` on your author profile           |
 | `modify orcid`         | Set the correct [ORCID](https://orcid.org/) on your profile, or detach a wrong one |
+| `modify current_institutions` | Say where you work now, or remove an institution you have left |
 
 ## Submitting a curation
 
@@ -29,7 +30,7 @@ POST https://user.openalex.org/curations
 
 The endpoint accepts a single JSON object or an array of objects.
 
-Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators can curate any profile. Organization owners and curators can curate a profile they have claimed themselves and, at a [member institution](/access/pricing/), the [profiles of its people](/access/fixing-errors/authors/#fixing-a-profile-that-isnt-yours), except for the ORCID and for anything the researcher curated themselves: that gets a `403`.
+Requests are authenticated with your [API key](/api/authentication/), passed as an `Authorization: Bearer <api_key>` header. Owners of a claimed author profile can curate that profile; site curators can curate any profile. Organization owners and curators can curate a profile they have claimed themselves and, at a [member institution](/access/pricing/), the [profiles of its people](/access/fixing-errors/authors/#fixing-a-profile-that-isnt-yours), except for the ORCID and for anything the researcher curated themselves: that gets a `403`. As a person's current institution, they can add or remove only their own institution or part of it.
 
 ### Claim a work
 
@@ -121,6 +122,39 @@ Like the other author-profile curations, this one is available to the owner of a
 
 Setting or removing the primary ORCID also updates [`observed_orcids`](/data/authors/#observed_orcids): the ORCID appears in or drops out of that list right along with `orcid`. The list itself isn't directly curatable; it otherwise reflects only what the profile's works carry.
 
+### Modify current_institutions
+
+[`current_institutions`](/data/authors/#current_institutions) says where an author works now. OpenAlex never fills it in from papers, so it holds only what someone set, and almost nobody has yet.
+
+"I'm author A5023888391, and I work at OpenAlex (I4200000001)."
+
+```json
+{
+  "entity": "authors",
+  "entity_id": "https://openalex.org/A5023888391",
+  "property": "current_institutions",
+  "action": "add",
+  "value": "https://openalex.org/I4200000001"
+}
+```
+
+To take an institution off the list, send the same thing with `remove`:
+
+```json
+{
+  "entity": "authors",
+  "entity_id": "https://openalex.org/A5023888391",
+  "property": "current_institutions",
+  "action": "remove",
+  "value": "https://openalex.org/I4200000001"
+}
+```
+
+- **One institution per curation.** The list can hold several, up to 10. There is no `replace`: to change jobs, `remove` the old one and `add` the new one.
+- **`value` is the institution's OpenAlex ID.** Any institution in OpenAlex works, even one on none of the author's papers. An ID that was merged into another is saved as the one it was merged into.
+- **The newest curation of an institution wins,** except that a member institution's curator can't undo what the author set or removed: that gets a `403`.
+- **A curator can add their institution** only while it is among the person's last known institutions. They can remove it at any time, also after the person has moved.
+
 A successful request returns `201` with the saved curation:
 
 ```json
@@ -153,7 +187,7 @@ Curation actions are recorded against the signed-in OpenAlex user account that s
 
 ## When changes appear
 
-Claims and removals apply on the next nightly refresh of the pipeline, which starts at 03:00 UTC each day and publishes during that day. So changes usually appear within one to two days; search results update first, single-work pages a few hours later. Name and ORCID changes apply at the daily rebuild of author profiles, which starts at 12:00 UTC: the profile shows them then, and each of the author's works one nightly refresh later. See [When corrections go live](/how-to/when-corrections-go-live/).
+Claims and removals apply on the next nightly refresh of the pipeline, which starts at 03:00 UTC each day and publishes during that day. So changes usually appear within one to two days; search results update first, single-work pages a few hours later. Name, ORCID and current institution changes apply at the daily rebuild of author profiles, which starts at 12:00 UTC. The profile shows them then, and a new name or ORCID reaches each of the author's works one nightly refresh later. See [When corrections go live](/how-to/when-corrections-go-live/).
 
 ## How it flows under the hood
 
@@ -171,15 +205,17 @@ The pipeline has four steps. The first two live in the OpenAlex users API (Herok
    - `work_author_remove_curations`
    - `author_display_name_curations`
    - `author_orcid_curations` (set) and `author_orcid_removals` (detach)
+   - `author_current_institution_curations`
 
 3. **Copy into the data warehouse**
 
-   Databricks jobs copy each view into a Delta table: claims and removals during each nightly works update (which starts at 03:00 UTC), name and ORCID curations at the start of the daily rebuild of author profiles (12:00 UTC).
+   Databricks jobs copy each view into a Delta table: claims and removals during each nightly works update (which starts at 03:00 UTC), name, ORCID and current institution curations at the start of the daily rebuild of author profiles (12:00 UTC).
 
    - `openalex.works.work_author_claim_curations`
    - `openalex.works.work_author_remove_curations`
    - `openalex.authors.author_names_curations` (the latest display name per author)
    - `openalex.authors.author_orcid_curations` (the ORCID set, and the ORCID detached, per author)
+   - `openalex.authors.author_current_institutions` (one row per author and institution that stands)
 
 4. **Lay the curations over the computed data**
 
@@ -192,4 +228,4 @@ The pipeline has four steps. The first two live in the OpenAlex users API (Herok
 
    `CreateWorkAuthorships` reads the view, so the work is rebuilt and re-exported to the search index that night. A curation of a work that was later merged into another follows it to the work it was merged into.
 
-   **Author curations.** `CreateAuthors` serves the curated display name or ORCID in place of the computed one. Authors whose name or ORCID changed are queued, so the next nightly works update rebuilds their works with it.
+   **Author curations.** `CreateAuthors` serves the curated display name or ORCID in place of the computed one, and the current institutions as they were set. Authors whose name or ORCID changed are queued, so the next nightly works update rebuilds their works with it.
