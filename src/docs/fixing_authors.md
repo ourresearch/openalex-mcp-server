@@ -3,7 +3,7 @@
 OpenAlex assembles [author](/data/authors/) profiles algorithmically: it takes the author names on hundreds of millions of works and decides which names refer to the same real person. Modern disambiguation is very good, but at this scale it's never perfect — works get attached to the wrong profile, one person ends up split across duplicates, names display wrong.
 
 > [!claude]
-> You can do almost everything on this page in conversation, with no API key (not the current institution yet; set that [through the API](/api/author-curation/#modify-current_institutions)): *"Make my OpenAlex author profile accurate"* with your CV attached. Set up once: [Using OpenAlex with an AI assistant](/how-to/ai-assistants/); the mechanics below still apply to what it submits.
+> You can do almost everything on this page in conversation, with no API key (not the current institution yet; set that on your author page): *"Make my OpenAlex author profile accurate"* with your CV attached. Set up once: [Using OpenAlex with an AI assistant](/how-to/ai-assistants/); the mechanics below still apply to what it submits.
 
 Authors are the big self-serve exception to the [ticket-based default](/access/fixing-errors/): **you can fix your own profile yourself, by claiming it.**
 
@@ -31,7 +31,7 @@ Every correction is a [curation](/data/curations/) — an auditable record of wh
 - **Remove works that aren't yours** — including in bulk.
 - **Remove a wrong name** — if a name variant on your profile isn't you, removing it detaches every work carrying that name.
 - **Change your display name** — the name shown on your profile.
-- **Say where you work now.** Your profile can hold your [current institution](/data/authors/#current_institutions). OpenAlex never fills it in from your papers, so it's empty until you or your institution sets it ([how](/how-to/fixing-authors/#how-do-i-set-my-current-institution)).
+- **Say where you work now.** Your [current institution](/data/authors/#current_institutions) shows under your name. OpenAlex never fills it in from your papers, so it's empty until you or your institution sets it ([how](/how-to/fixing-authors/#how-do-i-set-my-current-institution)).
 - **Set or correct your ORCID** (API only). This records the ORCID and makes it your match key for future works; it doesn't move existing works or merge profiles. A wrong ORCID on one of your *papers* is the publisher's record and is corrected with them, not here; see [ORCID](/data/authors/orcid/) and [the how-to](/how-to/fixing-authors/#a-paper-shows-the-wrong-orcid-for-me-can-i-fix-it).
 
 Everything else on a profile — alternate names, affiliations and last known institutions, topics, citation metrics — is *derived* from its works, so you don't (and can't) edit those directly: fix which works belong to you and the rest follows. That cuts both ways: removing a work or a name variant also removes whatever those works alone were contributing, such as an institution that appeared only on them. (Wrong institution showing on one of your works? That's an [affiliation-matching fix](/access/fixing-errors/affiliations/), not an author fix.) The full picture: [Authors § A profile is built from its works](/data/authors/#a-profile-is-built-from-its-works).
@@ -71,9 +71,14 @@ Claiming is for your own profile. There are two ways to fix someone else's.
 
 ### Set your people's current institution
 
-A member institution's owners and curators can say that someone works there now, or no longer does. There's no button for it on the author page yet: for now, use the [API](/api/author-curation/#modify-current_institutions).
+A member institution's owners and curators can say that someone works there now.
 
-You can only add your own institution, or a part of it that is already among the person's last known institutions. You can remove it at any time, also after their papers place them somewhere else. The change shows the next day.
+1. Sign in and open the person's author page.
+2. Under their name, click **Add** followed by your institution's name, for example **Add Example University**.
+
+There's nothing to search: you can only add your own institution, or a part of it that is already among the person's last known institutions. The change shows the next day. Until then it's marked **pending**, and **Cancel** takes it back.
+
+To remove your institution when someone leaves, click the trash can next to it. You can still do this after their papers place them somewhere else. To do it with code, see [Author Curation](/api/author-curation/#modify-current_institutions).
 
 You can't remove another institution, and you can't change what the person set or removed themselves.
 

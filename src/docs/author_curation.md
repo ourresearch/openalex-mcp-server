@@ -124,7 +124,9 @@ Setting or removing the primary ORCID also updates [`observed_orcids`](/data/aut
 
 ### Modify current_institutions
 
-[`current_institutions`](/data/authors/#current_institutions) says where an author works now. OpenAlex never fills it in from papers, so it holds only what someone set, and almost nobody has yet.
+[`current_institutions`](/data/authors/#current_institutions) says where an author works now. OpenAlex never fills it in from papers, so it holds only what someone set, and almost nobody has yet. A change shows the next day, in the API and under the author's name on their page.
+
+Most people don't need this request: they can set it [on their author page](/how-to/fixing-authors/#how-do-i-set-my-current-institution).
 
 "I'm author A5023888391, and I work at OpenAlex (I4200000001)."
 

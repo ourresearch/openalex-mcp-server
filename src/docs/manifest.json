@@ -19,14 +19,14 @@
   },
   "fixing_authors": {
     "url": "https://help.openalex.org/access/fixing-errors/authors/",
-    "sha": "49593def3f6de5a9",
-    "fetched_at": "2027-01-01",
-    "bytes": 10791
+    "sha": "64caa36ee6fb4aef",
+    "fetched_at": "2027-01-02",
+    "bytes": 11012
   },
   "author_curation": {
     "url": "https://help.openalex.org/api/author-curation/",
-    "sha": "7113a9c25d2e6a30",
-    "fetched_at": "2027-01-01",
-    "bytes": 12511
+    "sha": "922a496f2d27301e",
+    "fetched_at": "2027-01-02",
+    "bytes": 12733
   }
 }
