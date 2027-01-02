@@ -446,6 +446,28 @@ describe("when a model is unavailable (#1660)", () => {
     expect(r.models).toEqual([HAIKU, OPUS, OPUS]);
     expect(r.res.status).toBe(502);
   });
+
+  it("stays switched when the question starts over after a failed help desk", async () => {
+    const models: string[] = [];
+    let onOpus!: () => void;
+    const switched = new Promise<void>((r) => { onOpus = r; });
+    const anthropic = { messages: { async create(body: any, opts: any) {
+      if (body.tools.some((t: any) => t.name === "read_help_page")) throw apiError(500, "api_error");
+      models.push(body.model);
+      if (models.length === 1) throw apiError(429, "rate_limit_error");
+      if (models.length === 2) {   // thinking until the router's help-desk route stops it
+        onOpus();
+        return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+      }
+      return { id: "m", type: "message", role: "assistant", model: body.model, content: [SUBMIT], stop_reason: "tool_use", stop_sequence: null, usage: USAGE } as any;
+    } } } as any;
+    const fetchImpl = (async () => new Response("# OpenAlex Help")) as unknown as typeof fetch;
+    const res = await handle(post(FOLLOW_UP), ENV, { anthropic, openalex: fakeOpenAlex(), guide: "G", fetchImpl,
+      route: async () => { await switched; return { route: "help_desk", costUsd: 0 }; } });
+    expect(res.status).toBe(200);
+    expect(models).toEqual([HAIKU, OPUS, OPUS]);
+    expect(((await res.json()) as any).meta).toMatchObject({ model: OPUS, fell_back_from: HAIKU });
+  });
 });
 
 describe("help desk's last turn (#1660)", () => {

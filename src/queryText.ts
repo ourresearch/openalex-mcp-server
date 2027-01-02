@@ -426,7 +426,8 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   const multiplier = multiplierOf(env);
   const routing = deps.route ? deps.route(parsed.text, parsed.currentQuery) : routeQuestion(anthropic, parsed.text, parsed.currentQuery);
   const me = await mePending;   // the router never needs it
-  const agent = (signal?: AbortSignal) => runAgent({ anthropic, openalex, guide: deps.guide, ...own, fallback, signal }, parsed, started, me);
+  const agent = (signal?: AbortSignal, from = { ...own, fallback }) =>
+    runAgent({ anthropic, openalex, guide: deps.guide, ...from, signal }, parsed, started, me);
   const stop = new AbortController();
   const first = agent(stop.signal);
   const routed = await routing;
@@ -434,7 +435,8 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   let run: AgentRun;
   if (routed.route === "help_desk") {
     stop.abort();
-    preUsd += (await first).costUsd;   // what the stopped agent spent before it stopped
+    const stopped = await first;
+    preUsd += stopped.costUsd;   // what the stopped agent spent before it stopped
     const help = await helpDesk(anthropic, parsed.text, deps.fetchImpl ?? fetch);
     preUsd += help.costUsd;
     if (help.text) {
@@ -445,7 +447,9 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
         meta: { path: "help_desk", model: HELP_MODEL, effort: HELP_EFFORT, turns: help.turns, elapsed_ms: Date.now() - started, cost },
       }, cost.credits);
     }
-    run = await agent();
+    // already moved off an unavailable model: stay there, one switch a question (#1660)
+    run = stopped.fellBackFrom ? await agent(undefined, { ...other, fallback: undefined }) : await agent();
+    run.fellBackFrom ??= stopped.fellBackFrom;
   } else {
     run = await first;
   }
