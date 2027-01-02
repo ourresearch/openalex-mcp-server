@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { parseRequest, callerKey, creditsFor, handle, confidence, shapeOf, accountOf, asksAboutOwnWorks, claimedAuthor, REFUSED_HERE_NOTE, PRICE_MULTIPLIER, MAX_QUERY_CHARS, USER_ID_HEADER, ORG_ID_HEADER } from "../src/queryText";
 import { costUsd } from "../src/chat";
+import { helpDesk } from "../src/router";
 
 /** A request message's text, whether sent as a string or as blocks (the newest carries a cache mark). */
 const textOf = (c: any): string => (typeof c === "string" ? c : c.map((b: any) => b.text ?? "").join("\n"));
@@ -358,6 +359,104 @@ describe("handle", () => {
     const body: any = await res.json();
     expect(body.meta.cost.credits).toBe(Math.ceil(3 * costUsd(pricey) * PRICE_MULTIPLIER * 10000));
     expect(body.confidence).toBeNull(); // no Jev key configured
+  });
+});
+
+describe("when a model is unavailable (#1660)", () => {
+  const ENV = { OPENALEX_API_BASE: BASE, FOLLOWUP_MODEL: "claude-haiku-5-5", FOLLOWUP_EFFORT: "high", PRICE_MULTIPLIER: "1" };
+  const HAIKU = "claude-haiku-5-5", OPUS = "claude-opus-5-5";
+  const FOLLOW_UP = { text: "only open access", current_query: "get works about coffee and health" };
+  const apiError = (status: number | undefined, type: string) =>
+    Object.assign(new Error(`${status ?? "Connection error:"} ${type}`), status ? { status, error: { type: "error", error: { type } } } : {});
+
+  /** Plays one step per call: an error to throw, or the content to answer with. */
+  function scripted(steps: Array<Error | any[]>) {
+    const requests: any[] = [];
+    return {
+      requests,
+      messages: {
+        async create(body: any) {
+          const step = steps[requests.length];
+          requests.push(JSON.parse(JSON.stringify(body)));
+          if (!step) throw new Error("one model call too many");
+          if (step instanceof Error) throw step;
+          return { id: "m", type: "message", role: "assistant", model: body.model, content: step, stop_reason: "tool_use", stop_sequence: null, usage: USAGE } as any;
+        },
+      },
+    };
+  }
+  const run = async (body: any, steps: Array<Error | any[]>, env: any = ENV) => {
+    const anthropic = scripted(steps);
+    const lines: string[] = [];
+    const res = await handle(post(body), env, { anthropic, openalex: fakeOpenAlex(), guide: "G", route: DATA }, (l) => lines.push(l));
+    return { res, body: (await res.json()) as any, line: JSON.parse(lines[0]), requests: anthropic.requests, models: anthropic.requests.map((r) => r.model) };
+  };
+
+  it("answers a follow-up on the first questions' model when the follow-up model is rate-limited", async () => {
+    const r = await run(FOLLOW_UP, [apiError(429, "rate_limit_error"), [SUBMIT]]);
+    expect(r.res.status).toBe(200);
+    expect(r.models).toEqual([HAIKU, OPUS]);
+    expect(r.requests[1].output_config.effort).toBe("xhigh");
+    expect(r.requests[1].messages).toEqual(r.requests[0].messages);
+    expect(r.body.meta).toMatchObject({ model: OPUS, effort: "xhigh", fell_back_from: HAIKU, turns: 1 });
+    expect(r.line).toMatchObject({ status: 200, model: OPUS, effort: "xhigh", fell_back_from: HAIKU });
+  });
+
+  it("switches on a later turn, stays switched, and prices each model's turns at its own price", async () => {
+    const look = tool("f", "find_entity", { type: "institutions", name: "Kansas" });
+    const r = await run(FOLLOW_UP, [[look], apiError(529, "overloaded_error"), [look], [SUBMIT]]);
+    expect(r.models).toEqual([HAIKU, HAIKU, OPUS, OPUS]);
+    expect(r.body.meta).toMatchObject({ model: OPUS, fell_back_from: HAIKU, turns: 3 });
+    const haiku = (1000 * 0.1 + 200 * 0.5 + 9000 * 0.01) / 1e6, opus = (1000 * 4 + 200 * 20 + 9000 * 0.2) / 1e6;
+    expect(r.body.meta.cost.credits).toBe(Math.ceil((haiku + 2 * opus) * 10000));
+  });
+
+  it("answers a first question on the follow-up model when the first questions' model is overloaded or unreachable", async () => {
+    for (const e of [apiError(529, "overloaded_error"), apiError(undefined, "timed out")]) {
+      const r = await run({ text: "coffee and health" }, [e, [SUBMIT]]);
+      expect(r.models).toEqual([OPUS, HAIKU]);
+      expect(r.body.meta).toMatchObject({ model: HAIKU, effort: "high", fell_back_from: OPUS });
+    }
+  });
+
+  it("makes no second call for a region refusal or a bad request", async () => {
+    const refused = await run(FOLLOW_UP, [apiError(403, "forbidden")]);
+    expect(refused.models).toEqual([HAIKU]);
+    expect(refused.body).toMatchObject({ route: "unavailable", note: REFUSED_HERE_NOTE });
+    const bad = await run(FOLLOW_UP, [apiError(400, "invalid_request_error")]);
+    expect(bad.models).toEqual([HAIKU]);
+    expect(bad.res.status).toBe(502);
+    expect(bad.body.meta).not.toHaveProperty("fell_back_from");
+    expect(bad.line.fell_back_from).toBeNull();
+  });
+
+  it("fails as before when both models fail, or when there is no other model", async () => {
+    const both = await run(FOLLOW_UP, [apiError(429, "rate_limit_error"), apiError(529, "overloaded_error")]);
+    expect(both.models).toEqual([HAIKU, OPUS]);
+    expect(both.res.status).toBe(502);
+    expect(both.body.error).toBe("The model call failed: 529 overloaded_error");
+    const alone = await run(FOLLOW_UP, [apiError(429, "rate_limit_error")], { OPENALEX_API_BASE: BASE });
+    expect(alone.models).toEqual([OPUS]);
+    expect(alone.body.error).toBe("The model call failed: 429 rate_limit_error");
+  });
+
+  it("switches only once per question", async () => {
+    const look = tool("f", "find_entity", { type: "institutions", name: "Kansas" });
+    const r = await run(FOLLOW_UP, [apiError(429, "rate_limit_error"), [look], apiError(429, "rate_limit_error")]);
+    expect(r.models).toEqual([HAIKU, OPUS, OPUS]);
+    expect(r.res.status).toBe(502);
+  });
+});
+
+describe("help desk's last turn (#1660)", () => {
+  it("asks for the answer in words, never with a forced tool_choice, which Opus 5.5 refuses", async () => {
+    const read = [tool("p", "read_help_page", { url: "https://help.openalex.org/a/" })];
+    const anthropic = fakeAnthropic([read, read, read, [tool("a", "answer", { text: "Do this.", link: "https://help.openalex.org/a/" })]]);
+    const fetchImpl = (async () => new Response("# Page")) as unknown as typeof fetch;
+    expect(await helpDesk(anthropic, "how do I export?", fetchImpl)).toMatchObject({ text: "Do this.", turns: 4 });
+    expect(anthropic.requests.map((r) => r.tool_choice.type)).toEqual(["auto", "auto", "auto", "auto"]);
+    expect(anthropic.requests.map((r) => JSON.stringify(r.messages).includes("Last turn: call answer now"))).toEqual([false, false, false, true]);
+    expect(anthropic.requests[3].messages.at(-1).content.map((b: any) => b.type)).toEqual(["tool_result", "text"]);
   });
 });
 

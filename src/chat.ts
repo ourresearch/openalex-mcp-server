@@ -308,22 +308,34 @@ function userTexts(messages: Anthropic.MessageParam[]): string[] {
 }
 
 /**
+ * A failed model call worth trying on another model (#1660): rate-limited, overloaded or down, or no answer at all (a
+ * connection error or timeout has no status). A refusal (403) or a bad request would fail there too.
+ */
+const modelUnavailable = (e: any) => e?.status === undefined || [429, 500, 502, 503, 504, 529].includes(e.status);
+
+/**
  * Run one question to an answer. Emits a `step` per tool call, an `answer` when a query is submitted (only a query
  * that runs is accepted: a failing submit goes back to the model with the error), and `done` with the updated
  * conversation and the model cost. Throws nothing a caller must catch: failures become an `error` event.
  */
 export async function runChat(
   deps: { anthropic: AnthropicLike; openalex: OpenAlexLike; guide?: string; effort?: string; model?: string;
+    /** Takes over for the rest of the question, once, when `model` is unavailable (#1660). */
+    fallback?: { model: string; effort: string };
     /** Stops the agent between steps (and its model call in flight): the caller found the question isn't for it. */
     signal?: AbortSignal },
   input: ChatInput,
   emit: (e: ChatEvent) => void | Promise<void>,
-): Promise<{ cost_usd: number; answered: boolean }> {
+): Promise<{ cost_usd: number; answered: boolean; model: string; effort: string; fell_back_from?: string }> {
+  let effort = deps.effort || CHAT_EFFORT;
+  let model = deps.model || CHAT_MODEL;
+  let fellBackFrom: string | undefined;
+  let cost = 0;
   const usage: Usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const messages: Anthropic.MessageParam[] = input.messages.map((m) => ({ ...m }));
   if (!messages.length || messages[messages.length - 1].role !== "user") {
     await emit({ type: "error", message: "The conversation must end with the person's question." });
-    return { cost_usd: 0, answered: false };
+    return { cost_usd: 0, answered: false, model, effort };
   }
   const before = meContext(input.me) + historyContext(input.history);
   const after = input.currentQuery ? `\n\n${pageQueryNote(input.currentQuery)}` : "";
@@ -335,8 +347,6 @@ export async function runChat(
       : [...(before ? [{ type: "text" as const, text: before }] : []), ...last.content, ...(after ? [{ type: "text" as const, text: after }] : [])];
   }
   const system = systemPrompt(input.institution, deps.guide, undefined, Boolean(input.currentQuery));
-  const effort = deps.effort || CHAT_EFFORT;
-  const model = deps.model || CHAT_MODEL;
   // The words the person typed (this turn, earlier turns, and the page's query): searches may use only these (searchWords.ts)
   const typed = typedVocabulary([...userTexts(input.messages), ...(input.history ?? []).map((h) => h.text), input.currentQuery ?? ""]);
   /**
@@ -362,22 +372,30 @@ export async function runChat(
       break;
     }
     const lastTurn = turns === MAX_TURNS - 1;
+    if (lastTurn) addNudge(messages, "Last turn: call submit now.");
+    const call = () => deps.anthropic.messages.create({
+      model,
+      max_tokens: 16000,
+      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+      tools: TOOLS,
+      messages: cacheMarked(messages),
+      output_config: { effort },
+    }, deps.signal ? { signal: deps.signal } : undefined);
     let res: Anthropic.Message;
     try {
-      res = await deps.anthropic.messages.create({
-        model,
-        max_tokens: 16000,
-        system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        tools: TOOLS,
-        messages: cacheMarked(lastTurn ? addNudge(messages) : messages),
-        output_config: { effort },
-      }, deps.signal ? { signal: deps.signal } : undefined);
+      res = await call().catch((e) => {
+        if (!deps.fallback || fellBackFrom || deps.signal?.aborted || !modelUnavailable(e)) throw e;
+        fellBackFrom = model;
+        ({ model, effort } = deps.fallback);
+        return call();
+      });
     } catch (e: any) {
       // the API's status and error type ("forbidden": refused for the caller's region; queryText.ts modelRefusedHere)
       await emit({ type: "error", message: `The model call failed: ${e?.message ?? e}`, status: e?.status, errorType: e?.error?.error?.type });
       break;
     }
     const u: any = res.usage ?? {};
+    cost += priceOf(model, u);   // per turn: a fallback changes the price midway
     usage.input_tokens += u.input_tokens ?? 0;
     usage.output_tokens += u.output_tokens ?? 0;
     usage.cache_read_input_tokens += u.cache_read_input_tokens ?? 0;
@@ -452,9 +470,8 @@ export async function runChat(
     messages.push({ role: "user", content: results });
   }
   if (!answered && turns >= MAX_TURNS) await emit({ type: "error", message: "The assistant ran out of steps without a query." });
-  const cost = priceOf(model, usage);
   await emit({ type: "done", messages, cost_usd: cost, usage, turns, word_retries: wordRetries });
-  return { cost_usd: cost, answered };
+  return { cost_usd: cost, answered, model, effort, fell_back_from: fellBackFrom };
 }
 
 /**
@@ -469,12 +486,12 @@ function cacheMarked(messages: Anthropic.MessageParam[]): Anthropic.MessageParam
 }
 
 /**
- * On the last turn, ask for submit. The nudge goes into the stored conversation itself (the newest user turn, which
- * the model hasn't seen yet), so the history sent back later is exactly what the model saw: append-only.
+ * On the last turn, ask for the closing tool (submit here, answer at router.ts's help desk): Opus 5.5 refuses a forced
+ * tool_choice (#1660). The nudge goes into the stored conversation itself (the newest user turn, which the model hasn't
+ * seen yet), so the history sent back later is exactly what the model saw: append-only.
  */
-function addNudge(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+export function addNudge(messages: Anthropic.MessageParam[], text: string): void {
   const last = messages[messages.length - 1];
-  const nudge = { type: "text" as const, text: "Last turn: call submit now." };
+  const nudge = { type: "text" as const, text };
   last.content = typeof last.content === "string" ? [{ type: "text", text: last.content }, nudge] : [...last.content, nudge];
-  return messages;
 }

@@ -5,7 +5,7 @@
  * itself handles what only it can judge: two questions in one (answer the first, name the one left out), what's out of
  * reach (say so, offer the nearest query), and a how-to with a real subject (the query plus one line of how-to).
  */
-import { pageQueryNote, priceOf, type AnthropicLike } from "./chat";
+import { addNudge, pageQueryNote, priceOf, type AnthropicLike } from "./chat";
 
 // Haiku: on #1494's router check (2026-10-11, tune half) it kept the most data questions on the query path (97-100%)
 // and sent 82% of #1618's how-tos to the help desk, at $0.00004 and 1.2 s (Sonnet: 93% / 94-95%; Opus low: 87% / 97%).
@@ -133,8 +133,8 @@ function helpLink(raw: unknown): string {
 
 /**
  * Answer a how-to from the help site. Never throws: failures come back in `error` with no text.
- * Shortcut: a second hand-written tool loop beside chat.ts runChat (they force the last turn differently); extract a
- * shared loop if a third appears.
+ * Shortcut: a second hand-written tool loop beside chat.ts runChat; extract a shared loop if a
+ * third appears.
  */
 export async function helpDesk(anthropic: AnthropicLike, question: string, fetchImpl: typeof fetch = fetch): Promise<HelpAnswer> {
   let costUsd = 0;
@@ -147,13 +147,15 @@ export async function helpDesk(anthropic: AnthropicLike, question: string, fetch
   }
   const messages: any[] = [{ role: "user", content: question }];
   for (let turn = 0; turn < HELP_MAX_TURNS; turn++) {
+    const lastTurn = turn === HELP_MAX_TURNS - 1;
+    if (lastTurn) addNudge(messages, "Last turn: call answer now, with what you have.");
     let res: any;
     try {
       res = await anthropic.messages.create({
         model: HELP_MODEL, max_tokens: 8000,
         system: [{ type: "text", text: HELP_PROMPT + index, cache_control: { type: "ephemeral" } }],
         tools: HELP_TOOLS as any,
-        tool_choice: turn === HELP_MAX_TURNS - 1 ? { type: "tool", name: "answer" } : { type: "auto" },
+        tool_choice: { type: "auto" },
         messages,
         output_config: { effort: HELP_EFFORT },
       } as any);
@@ -166,6 +168,7 @@ export async function helpDesk(anthropic: AnthropicLike, question: string, fetch
     const done = uses.find((b: any) => b.name === "answer");
     if (done) return { text: String(done.input?.text ?? ""), link: helpLink(done.input?.link), costUsd, turns: turn + 1 };
     if (!uses.length) return fail("The help desk stopped without an answer.", turn + 1);
+    if (lastTurn) break;   // no turn left to read another page in
     // pages asked for in one turn are read together
     const results = await Promise.all(uses.map(async (b: any) =>
       ({ type: "tool_result", tool_use_id: b.id, content: await readHelpPage(String(b.input?.url ?? ""), fetchImpl) })));

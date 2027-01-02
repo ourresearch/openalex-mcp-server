@@ -162,6 +162,32 @@ describe("history", () => {
   });
 });
 
+describe("fallback (#1660)", () => {
+  const fallback = { model: "claude-opus-5-5", effort: "xhigh" };
+  const failing = (fail: (n: number) => void) => {
+    const requests: any[] = [];
+    return { requests, messages: { async create(body: any): Promise<any> {
+      requests.push(JSON.parse(JSON.stringify(body)));
+      fail(requests.length);
+      return { content: [tool("f", "find_entity", { type: "institutions", name: "Kansas" })], usage: {} };
+    } } };
+  };
+  it("makes no second call once the run is stopped", async () => {
+    const stop = new AbortController();
+    const anthropic = failing(() => { stop.abort(); throw new Error("Request was aborted."); });
+    const out = await runChat({ anthropic, openalex: fakeOpenAlex(), model: "claude-haiku-5-5", fallback, signal: stop.signal },
+      { messages: [{ role: "user", content: "kelp" }] }, () => {});
+    expect(anthropic.requests).toHaveLength(1);
+    expect(out).toMatchObject({ model: "claude-haiku-5-5", fell_back_from: undefined });
+  });
+  it("sends the last turn's nudge once when that turn is tried again", async () => {
+    const anthropic = failing((n) => { if (n === MAX_TURNS) throw Object.assign(new Error("429"), { status: 429 }); });
+    await runChat({ anthropic, openalex: fakeOpenAlex(), model: "claude-haiku-5-5", fallback }, { messages: [{ role: "user", content: "kelp" }] }, () => {});
+    expect(anthropic.requests).toHaveLength(MAX_TURNS + 1);
+    expect(JSON.stringify(anthropic.requests.at(-1).messages).split("Last turn: call submit now.")).toHaveLength(2);
+  });
+});
+
 describe("findEntity", () => {
   it("returns short ids and names", async () => {
     const out = JSON.parse(await findEntity(fakeOpenAlex(), "institutions", "Kansas"));

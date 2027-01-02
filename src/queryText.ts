@@ -13,6 +13,7 @@
  *                       "institution": {"id": "I...", "name": "..."}}   history: the chat's earlier turns, oldest first (last 6)
  *
  * 200: {text, route, oql, sort, note, confidence, count, preview, meta: {path, model, effort, turns, elapsed_ms, cost}}
+ *   meta.fell_back_from: the model that was unavailable, when meta.model took over from it (#1660)
  *   route "title" / "search_string": a pasted title or a Boolean search string, answered with no model (frontDoor.ts);
  *     "title" also answers a citation's shorthand ("Tian 2023 (Food Chemistry)"), with meta.path "citation"
  *   route "id" / "name" / "keywords": an identifier, the full name of one institution, journal, funder or person, or
@@ -267,12 +268,16 @@ interface AgentRun {
   /** what the agent did on the way (look up a name, try a query), for the page and for debugging slow answers */
   steps: Array<{ tool: string; detail: string; ms: number }>;
   costUsd: number;
+  /** what the run ended on, and the unavailable model it took over from, if any */
+  model: string;
+  effort: string;
+  fellBackFrom?: string;
 }
 
 /** The OQL agent on one question, its events collected. */
-async function runAgent(deps: Parameters<typeof runChat>[0], parsed: QueryTextRequest,
+async function runAgent(deps: Parameters<typeof runChat>[0] & { model: string; effort: string }, parsed: QueryTextRequest,
   started: number, me?: MeLookup): Promise<AgentRun> {
-  const run: AgentRun = { answer: null, ask: null, error: null, turns: 0, wordRetries: 0, steps: [], costUsd: 0 };
+  const run: AgentRun = { answer: null, ask: null, error: null, turns: 0, wordRetries: 0, steps: [], costUsd: 0, model: deps.model, effort: deps.effort };
   const out = await runChat(deps, {
     messages: [{ role: "user", content: parsed.text }],
     currentQuery: parsed.currentQuery,
@@ -286,7 +291,7 @@ async function runAgent(deps: Parameters<typeof runChat>[0], parsed: QueryTextRe
     else if (e.type === "error" && !run.error) ({ message: run.error, status: run.errorStatus, errorType: run.errorType } = e);
     else if (e.type === "done") ({ turns: run.turns, word_retries: run.wordRetries } = e);
   });
-  run.costUsd = out.cost_usd;
+  ({ cost_usd: run.costUsd, model: run.model, effort: run.effort, fell_back_from: run.fellBackFrom } = out);
   return run;
 }
 
@@ -362,7 +367,8 @@ export function outcomeLine(
     text: asked?.text ?? null, current_query: cut(asked?.currentQuery), oql: cut(body.oql), sort: body.sort ?? null,
     follow_up: !!asked?.currentQuery, history: asked?.history.length ?? 0, institution: !!asked?.institution,
     words: asked?.text.match(/\S+/g)?.length ?? null,
-    credits: meta.cost?.credits ?? 0, model: meta.model ?? null, effort: meta.effort ?? null, turns: meta.turns ?? null,
+    credits: meta.cost?.credits ?? 0, model: meta.model ?? null, fell_back_from: meta.fell_back_from ?? null,
+    effort: meta.effort ?? null, turns: meta.turns ?? null,
     lookups: steps.filter((s) => s.tool === "find_entity").length, tries: steps.filter((s) => s.tool === "run_oql").length,
     word_retries: meta.word_retries ?? 0, new_words: meta.new_words?.length ?? 0,
     count: num(body.count), confidence: num(body.confidence), shape: shapeOf(body.oql),
@@ -412,12 +418,15 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   // turn doesn't wait the router's ~1 s. A help-desk route stops the agent; a help desk that fails runs it again.
   // A follow-up edits the page's query, a smaller task than a fresh question: it may run on a faster model (#1494 evals).
   const followUp = !!parsed.currentQuery;
-  const model = (followUp && env.FOLLOWUP_MODEL) || env.CHAT_MODEL || CHAT_MODEL;
-  const effort = (followUp && env.FOLLOWUP_EFFORT) || env.CHAT_EFFORT || CHAT_EFFORT;
+  const forFirst = { model: env.CHAT_MODEL || CHAT_MODEL, effort: env.CHAT_EFFORT || CHAT_EFFORT };
+  const forFollowUp = { model: env.FOLLOWUP_MODEL || forFirst.model, effort: env.FOLLOWUP_EFFORT || forFirst.effort };
+  const [own, other] = followUp ? [forFollowUp, forFirst] : [forFirst, forFollowUp];
+  // each stands in for the other: a 429 on Haiku failed whole questions while Opus was free (#1660)
+  const fallback = other.model === own.model ? undefined : other;
   const multiplier = multiplierOf(env);
   const routing = deps.route ? deps.route(parsed.text, parsed.currentQuery) : routeQuestion(anthropic, parsed.text, parsed.currentQuery);
   const me = await mePending;   // the router never needs it
-  const agent = (signal?: AbortSignal) => runAgent({ anthropic, openalex, guide: deps.guide, effort, model, signal }, parsed, started, me);
+  const agent = (signal?: AbortSignal) => runAgent({ anthropic, openalex, guide: deps.guide, ...own, fallback, signal }, parsed, started, me);
   const stop = new AbortController();
   const first = agent(stop.signal);
   const routed = await routing;
@@ -440,7 +449,7 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   } else {
     run = await first;
   }
-  const { answer, ask, error, turns, wordRetries, steps } = run;
+  const { answer, ask, error, turns, wordRetries, steps, model, effort, fellBackFrom } = run;
 
   const conf = answer
     ? await confidence(env.TYPESAFE_API_KEY, parsed.text, answer, deps.fetchImpl ?? fetch)
@@ -448,7 +457,7 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   const cost = costOf(preUsd + run.costUsd + conf.costUsd, multiplier);
   const meta = {
     path: "model", tried: routed.route === "help_desk" ? [...door.tried, "help_desk"] : door.tried,
-    model, effort, turns, elapsed_ms: Date.now() - started, cost,
+    model, effort, fell_back_from: fellBackFrom, turns, elapsed_ms: Date.now() - started, cost,
     // the no-new-words check: submits refused for new search words, and any left when the turns ran out
     word_retries: wordRetries, new_words: answer?.new_words ?? [], steps,
     // asked about their own works: the claimed profile was found ("profile"), the account has none ("none")
