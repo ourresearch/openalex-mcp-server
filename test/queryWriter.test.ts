@@ -371,12 +371,13 @@ describe("when a model is unavailable (#1660)", () => {
 
   /** Plays one step per call: an error to throw, or the content to answer with. */
   function scripted(steps: Array<Error | any[]>) {
-    const requests: any[] = [];
+    const requests: any[] = [], retries: any[] = [];
     return {
-      requests,
+      requests, retries,
       messages: {
-        async create(body: any) {
+        async create(body: any, opts?: any) {
           const step = steps[requests.length];
+          retries.push(opts?.maxRetries);
           requests.push(JSON.parse(JSON.stringify(body)));
           if (!step) throw new Error("one model call too many");
           if (step instanceof Error) throw step;
@@ -389,7 +390,7 @@ describe("when a model is unavailable (#1660)", () => {
     const anthropic = scripted(steps);
     const lines: string[] = [];
     const res = await handle(post(body), env, { anthropic, openalex: fakeOpenAlex(), guide: "G", route: DATA }, (l) => lines.push(l));
-    return { res, body: (await res.json()) as any, line: JSON.parse(lines[0]), requests: anthropic.requests, models: anthropic.requests.map((r) => r.model) };
+    return { res, body: (await res.json()) as any, line: JSON.parse(lines[0]), requests: anthropic.requests, retries: anthropic.retries, models: anthropic.requests.map((r) => r.model) };
   };
 
   it("answers a follow-up on the first questions' model when the follow-up model is rate-limited", async () => {
@@ -398,6 +399,7 @@ describe("when a model is unavailable (#1660)", () => {
     expect(r.models).toEqual([HAIKU, OPUS]);
     expect(r.requests[1].output_config.effort).toBe("xhigh");
     expect(r.requests[1].messages).toEqual(r.requests[0].messages);
+    expect(r.retries).toEqual([0, undefined]);   // no waiting on the refused model; the last resort keeps the SDK's retries
     expect(r.body.meta).toMatchObject({ model: OPUS, effort: "xhigh", fell_back_from: HAIKU, turns: 1 });
     expect(r.line).toMatchObject({ status: 200, model: OPUS, effort: "xhigh", fell_back_from: HAIKU });
   });

@@ -159,7 +159,7 @@ export interface OpenAlexLike {
 
 /** The Anthropic call the agent needs (an Anthropic client satisfies it; tests pass a fake). */
 export interface AnthropicLike {
-  messages: { create(body: any, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
+  messages: { create(body: any, options?: { signal?: AbortSignal; maxRetries?: number; timeout?: number }): Promise<Anthropic.Message> };
 }
 
 export interface Preview {
@@ -311,7 +311,7 @@ function userTexts(messages: Anthropic.MessageParam[]): string[] {
  * A failed model call worth trying on another model (#1660): rate-limited, overloaded or down, or no answer at all (a
  * connection error or timeout has no status). A refusal (403) or a bad request would fail there too.
  */
-const modelUnavailable = (e: any) => e?.status === undefined || [429, 500, 502, 503, 504, 529].includes(e.status);
+const modelUnavailable = (e: any) => e?.status === undefined || [408, 429, 500, 502, 503, 504, 529].includes(e.status);
 
 /**
  * Run one question to an answer. Emits a `step` per tool call, an `answer` when a query is submitted (only a query
@@ -320,8 +320,11 @@ const modelUnavailable = (e: any) => e?.status === undefined || [429, 500, 502, 
  */
 export async function runChat(
   deps: { anthropic: AnthropicLike; openalex: OpenAlexLike; guide?: string; effort?: string; model?: string;
-    /** Takes over for the rest of the question, once, when `model` is unavailable (#1660). */
-    fallback?: { model: string; effort: string };
+    /**
+     * Takes over for the rest of the question, once, when `model` is unavailable (#1660). `atOnce`: on the first
+     * refusal, without the SDK's retries, which wait out Retry-After.
+     */
+    fallback?: { model: string; effort: string; atOnce?: boolean };
     /** Stops the agent between steps (and its model call in flight): the caller found the question isn't for it. */
     signal?: AbortSignal },
   input: ChatInput,
@@ -380,7 +383,7 @@ export async function runChat(
       tools: TOOLS,
       messages: cacheMarked(messages),
       output_config: { effort },
-    }, deps.signal ? { signal: deps.signal } : undefined);
+    }, { ...(deps.signal ? { signal: deps.signal } : {}), ...(deps.fallback?.atOnce && !fellBackFrom ? { maxRetries: 0 } : {}) });
     let res: Anthropic.Message;
     try {
       res = await call().catch((e) => {

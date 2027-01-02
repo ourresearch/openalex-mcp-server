@@ -11,6 +11,8 @@ import { addNudge, pageQueryNote, priceOf, type AnthropicLike } from "./chat";
 // and sent 82% of #1618's how-tos to the help desk, at $0.00004 and 1.2 s (Sonnet: 93% / 94-95%; Opus low: 87% / 97%).
 export const ROUTER_MODEL = "claude-haiku-5-5";
 export const ROUTER_EFFORT: string | null = "high";
+/** It takes about 1 s; past this the question is data, as on any failure. */
+const ROUTER_TIMEOUT_MS = 5000;
 export const HELP_MODEL = "claude-opus-5-5";
 export const HELP_EFFORT = "high";
 const HELP_SITE = "https://help.openalex.org";
@@ -43,7 +45,7 @@ export async function routeQuestion(
       system: [{ type: "text", text: ROUTER_PROMPT, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content }],
       output_config: { ...(effort ? { effort } : {}), format: { type: "json_schema", schema: ROUTE_SCHEMA } },
-    } as any);
+    } as any, { maxRetries: 0, timeout: ROUTER_TIMEOUT_MS });   // the agent's answer waits for this: no retries (#1660)
     const costUsd = priceOf(model, res.usage ?? {});
     const txt = (res.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
     const route = JSON.parse(txt).route === "help_desk" ? "help_desk" : "data";

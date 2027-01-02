@@ -422,7 +422,8 @@ async function answer(req: Request, parsed: QueryTextRequest, env: QueryWriterEn
   const forFollowUp = { model: env.FOLLOWUP_MODEL || forFirst.model, effort: env.FOLLOWUP_EFFORT || forFirst.effort };
   const [own, other] = followUp ? [forFollowUp, forFirst] : [forFirst, forFollowUp];
   // each stands in for the other: a 429 on Haiku failed whole questions while Opus was free (#1660)
-  const fallback = other.model === own.model ? undefined : other;
+  // A follow-up moves up at once; a first question moves down only once the SDK's retries have failed too.
+  const fallback = other.model === own.model ? undefined : { ...other, atOnce: followUp };
   const multiplier = multiplierOf(env);
   const routing = deps.route ? deps.route(parsed.text, parsed.currentQuery) : routeQuestion(anthropic, parsed.text, parsed.currentQuery);
   const me = await mePending;   // the router never needs it
