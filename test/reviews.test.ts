@@ -12,6 +12,9 @@ import {
 // oxjob #2540: reviews are links between works (link type review). The connector shows reviewed_by_count, lists a
 // work's reviews in get_work, keeps reviewed works with min_reviews, and read_reviews hands over the open text, as data.
 
+// The lookup before the 9 Feb 2027 merge; after it: mergedWorks.test.ts (oxjob #1437).
+vi.mock("../src/mergedWorks", () => ({ WORKS_MERGED: false }));
+
 afterEach(() => vi.unstubAllGlobals());
 
 const html = (status: number, body: string, headers: Record<string, string> = {}) =>

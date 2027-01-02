@@ -37,6 +37,7 @@ import {
 import type { UsersApiClient } from "./users";
 import { UsersApiError } from "./users";
 import { OrcidError } from "./orcid";
+import { WORKS_MERGED } from "./mergedWorks";
 
 /** Canonical docs bundled from help.openalex.org (scripts/sync-docs.mjs). */
 export const DOCS: Record<string, { title: string; text: string; url: string }> = {
@@ -50,7 +51,7 @@ export const DOCS: Record<string, { title: string; text: string; url: string }> 
 export const SERVER_NAME = "openalex";
 export const SERVER_VERSION = "0.5.0";
 
-const INSTRUCTIONS_BASE = `OpenAlex is a free, open index of the world's scholarly research: 300 million works (papers, books, datasets, preprints) with citations, about 100 million author profiles, and every journal, institution, funder and topic they connect to. Data is CC0.
+const INSTRUCTIONS_BASE = `OpenAlex is a free, open index of the world's scholarly research: ${WORKS_MERGED ? "nearly 400 million" : "300 million"} works (papers, books, datasets, preprints) with citations, about 100 million author profiles, and every journal, institution, funder and topic they connect to. Data is CC0.
 
 Tools:
 - search_works: find papers. Either fill the structured parameters (query + filters) or pass an OQL query for anything complex. By default a query matches titles, abstracts and the keywords its phrases name. For a need you would describe in a sentence, pass queries: 8 to 10 keyword wordings of it, run as one search that returns up to 200 titles in rough order: read them all, choose, then get_work the ones you chose for abstracts and authors. Search as much as the question needs, several searches at once: OpenAlex lines them up, so there is no need to hold back or wait between them. preview=true returns just the count and a sample so a query can be tuned cheaply before running it.
@@ -219,7 +220,7 @@ async function trialResultsWorks(client: OpenAlexClient, ids: string[]) {
     select: "id,doi,display_name,publication_year,cited_by_count",
     sort: "cited_by_count:desc",
     per_page: 25,
-    include_xpac: true,   // an id list leaves the extended corpus out unless asked
+    ...(WORKS_MERGED ? {} : { include_xpac: true }),   // until the merge, an id list leaves the extended corpus out unless asked
   });
   return data.results.map((w) => compact({ id: shortId(w.id), title: w.display_name, year: w.publication_year, doi: w.doi ?? null, cited_by_count: w.cited_by_count }));
 }

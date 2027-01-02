@@ -12,6 +12,7 @@
 import { compact, openalexUrl, truncate } from "./shape";
 import { bareDoi, shortId } from "./ids";
 import { USER_AGENT, pulledParams, readCapped, type ListResponse, type OpenAlexClient } from "./openalex";
+import { WORKS_MERGED } from "./mergedWorks";
 
 /** One /links page and one ids.openalex lookup each take 100. shortcut: a work with more lists its first 100. */
 const MAX_LINKS = 100;
@@ -52,7 +53,7 @@ export async function worksByIds(client: OpenAlexClient, ids: string[], select =
     filter: `ids.openalex:${ids.slice(0, MAX_LINKS).join("|")}`,
     per_page: Math.min(ids.length, MAX_LINKS),
     select,
-    include_xpac: "true",
+    ...(WORKS_MERGED ? {} : { include_xpac: "true" }),
     ...pulledParams(true),
   });
   return data.results ?? [];
